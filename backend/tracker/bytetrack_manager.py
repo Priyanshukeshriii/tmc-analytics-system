@@ -121,11 +121,10 @@ class ByteTrackManager:
     def __init__(self, config: Optional[TrackerConfig] = None) -> None:
         self._config = config or TrackerConfig()
         self._tracker = ByteTrack(
-            track_activation_threshold=self._config.track_activation_threshold,
-            lost_track_buffer=self._config.lost_track_buffer,
-            minimum_matching_threshold=self._config.minimum_matching_threshold,
-            frame_rate=self._config.frame_rate,
-            minimum_consecutive_frames=self._config.minimum_consecutive_frames,
+        track_thresh=self._config.track_activation_threshold,
+        track_buffer=self._config.lost_track_buffer,
+        match_thresh=self._config.minimum_matching_threshold,
+        frame_rate=self._config.frame_rate,
         )
         logger.info(
             "ByteTrackManager initialised | activation_thresh=%.2f | "

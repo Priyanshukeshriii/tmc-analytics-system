@@ -21,13 +21,8 @@ class DetectorConfig(BaseSettings):
     # Model                                                                #
     # ------------------------------------------------------------------ #
     model_path: str = Field(
-        default="yolo11n.pt",
-        description=(
-            "Path to a local YOLO model file, or a Ultralytics hub model name "
-            "(e.g. 'yolo11n.pt', 'yolo11s.pt'). "
-            "If the file is not found locally, Ultralytics will download it automatically."
-        ),
-    )
+    default=r"D:\SCATS Data collection\tmc-system\backend\models\yolov8n.pt"
+)
 
     # ------------------------------------------------------------------ #
     # Detection thresholds                                                 #

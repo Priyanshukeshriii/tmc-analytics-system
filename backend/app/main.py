@@ -1,11 +1,25 @@
+from contextlib import asynccontextmanager
+import asyncio
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.core.config import settings
+from app.core.event_loop_manager import event_loop_manager
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # Capture the main asyncio loop during startup
+    try:
+        loop = asyncio.get_running_loop()
+        event_loop_manager.set_loop(loop)
+    except RuntimeError as e:
+        print(f"Failed to capture event loop: {e}")
+    yield
 
 app = FastAPI(
     title=settings.PROJECT_NAME,
-    openapi_url=f"{settings.API_V1_STR}/openapi.json"
+    openapi_url=f"{settings.API_V1_STR}/openapi.json",
+    lifespan=lifespan
 )
 
 # Set all CORS enabled origins

@@ -12,7 +12,7 @@ logger = logging.getLogger(__name__)
 # Use environment variable or fallback to default docker-compose config
 DATABASE_URL = os.environ.get(
     "DATABASE_URL", 
-    "postgresql://tmc_user:tmc_password@localhost:5432/tmc_db"
+    "postgresql://postgres:password@localhost:5432/tmc_db"
 )
 
 # Use connection pooling appropriate for high-throughput inserts

@@ -7,9 +7,10 @@ from __future__ import annotations
 import logging
 import asyncio
 import threading
-from typing import Any
+from typing import Any, Tuple
 
 from processing.video_processor import VideoProcessor
+from app.core.event_loop_manager import event_loop_manager
 
 logger = logging.getLogger(__name__)
 
@@ -20,19 +21,19 @@ class StreamManager:
     def __init__(self):
         self.active_streams: dict[str, dict[str, Any]] = {}
 
-    def start_stream(self, stream_id: str, source: str, intersection_id: str) -> bool:
+    def start_stream(self, stream_id: str, source: str, intersection_id: str) -> Tuple[bool, str]:
         """Starts a new video processing thread if one is not already running."""
         if stream_id in self.active_streams:
-            logger.warning(f"Stream {stream_id} is already running.")
-            return False
+            msg = f"Stream {stream_id} is already running."
+            logger.warning(msg)
+            return False, msg
 
-        try:
-            # Capture the current running FastAPI event loop so background threads
-            # can push WebSocket messages back to the main async context.
-            main_loop = asyncio.get_running_loop()
-        except RuntimeError:
-            logger.error("No running asyncio event loop found. Cannot start stream.")
-            return False
+        # Retrieve the FastAPI event loop captured during application startup
+        main_loop = event_loop_manager.get_loop()
+        if main_loop is None:
+            msg = "No running asyncio event loop found. FastAPI startup failed to capture the event loop."
+            logger.error(msg)
+            return False, msg
 
         processor = VideoProcessor(stream_id, source, intersection_id, main_loop)
         thread = threading.Thread(target=processor.run, name=f"VideoThread-{stream_id}", daemon=True)
@@ -46,7 +47,7 @@ class StreamManager:
         
         thread.start()
         logger.info(f"Started thread for stream {stream_id}")
-        return True
+        return True, ""
 
     def stop_stream(self, stream_id: str) -> bool:
         """Signals a stream to stop and cleans up tracking."""

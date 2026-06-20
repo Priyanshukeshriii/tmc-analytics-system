@@ -18,15 +18,15 @@ class StreamStartRequest(BaseModel):
 
 
 @router.post("/start")
-def start_stream(req: StreamStartRequest) -> dict[str, str]:
+def start_stream(req: StreamStartRequest) -> dict[str, Any]:
     """Starts a new video processing pipeline."""
     # Create a unique ID for the stream, simple approach for MVP
     import uuid
     stream_id = f"stream_{uuid.uuid4().hex[:8]}"
     
-    success = stream_manager.start_stream(stream_id, req.source, req.intersection_id)
+    success, error_msg = stream_manager.start_stream(stream_id, req.source, req.intersection_id)
     if not success:
-        raise HTTPException(status_code=400, detail="Failed to start stream")
+        raise HTTPException(status_code=400, detail={"message": "Failed to start stream", "error": error_msg})
         
     return {"message": "Stream started successfully", "stream_id": stream_id}
 
