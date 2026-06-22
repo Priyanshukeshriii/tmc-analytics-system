@@ -5,6 +5,8 @@ streams.py — FastAPI endpoints for controlling video pipelines.
 from typing import Any
 from pydantic import BaseModel
 from fastapi import APIRouter, HTTPException
+from fastapi.responses import FileResponse
+from pathlib import Path
 
 from processing.stream_manager import stream_manager
 
@@ -45,3 +47,22 @@ def stop_stream(stream_id: str) -> dict[str, str]:
 def get_stream_status() -> dict[str, Any]:
     """Returns the status of all active video pipelines."""
     return stream_manager.get_status()
+
+
+@router.get("/{video_id}/video")
+def get_processed_video(video_id: str) -> FileResponse:
+    """Returns the processed video file for streaming/seeking."""
+    video_path = Path("data/outputs") / f"{video_id}.mp4"
+    if not video_path.exists():
+        raise HTTPException(status_code=404, detail="Processed video file not found or still generating.")
+    return FileResponse(str(video_path), media_type="video/mp4")
+
+
+@router.get("/{video_id}/original")
+def get_original_video(video_id: str) -> FileResponse:
+    """Returns the original uploaded video file for streaming/seeking."""
+    upload_dir = Path("data/uploads")
+    found_files = list(upload_dir.glob(f"{video_id}.*"))
+    if not found_files:
+        raise HTTPException(status_code=404, detail="Original video file not found.")
+    return FileResponse(str(found_files[0]), media_type="video/mp4")

@@ -2,7 +2,7 @@
 models.py — SQLAlchemy ORM models for event persistence.
 """
 
-from sqlalchemy import Column, Integer, String, DateTime, Index, UniqueConstraint
+from sqlalchemy import Column, Integer, String, DateTime, Index, UniqueConstraint, Float
 from sqlalchemy.sql import func
 from database.database import Base
 
@@ -19,6 +19,8 @@ class MovementEvent(Base):
     movement = Column(String(50), nullable=False)
     vehicle_group = Column(String(50), nullable=False)
     camera_id = Column(String(100), nullable=False)
+    speed = Column(Float, nullable=True)
+    direction = Column(String(50), nullable=True)
 
     __table_args__ = (
         # 1. Prevent duplicates: A given track ID on a given camera can only have one movement event.

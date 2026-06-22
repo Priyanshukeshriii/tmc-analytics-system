@@ -1,92 +1,255 @@
 import React from 'react';
 import {
-  Chart as ChartJS,
-  CategoryScale,
-  LinearScale,
-  BarElement,
-  Title,
+  ResponsiveContainer,
+  LineChart,
+  Line,
+  XAxis,
+  YAxis,
+  CartesianGrid,
   Tooltip,
   Legend,
-} from 'chart.js';
-import { Bar } from 'react-chartjs-2';
-
-ChartJS.register(
-  CategoryScale,
-  LinearScale,
-  BarElement,
-  Title,
-  Tooltip,
-  Legend
-);
+  PieChart,
+  Pie,
+  Cell
+} from 'recharts';
+import type { TimelineDataPoint, MovementData, VehicleCounts } from '../types/dashboard';
 
 interface VehicleChartProps {
-  data: {
-    two_wheeler: number;
-    car_class: number;
-    truck_class: number;
-  };
+  timelineData: TimelineDataPoint[];
+  movementData: MovementData[];
+  vehicleCounts: VehicleCounts;
 }
 
-const VehicleChart: React.FC<VehicleChartProps> = ({ data }) => {
-  const chartData = {
-    labels: ['Two Wheeler', 'Car Class', 'Truck Class'],
-    datasets: [
-      {
-        label: 'Vehicles Detected',
-        data: [data.two_wheeler || 0, data.car_class || 0, data.truck_class || 0],
-        backgroundColor: [
-          'rgba(56, 189, 248, 0.8)',  // primary / sky-400
-          'rgba(129, 140, 248, 0.8)', // secondary / indigo-400
-          'rgba(244, 114, 182, 0.8)', // accent / pink-400
-        ],
-        borderColor: [
-          'rgba(56, 189, 248, 1)',
-          'rgba(129, 140, 248, 1)',
-          'rgba(244, 114, 182, 1)',
-        ],
-        borderWidth: 1,
-        borderRadius: 4,
-      },
-    ],
-  };
+// Neon color definitions matching Tailwind config
+const COLORS = {
+  blue: '#38bdf8',       // sky-400 (primary)
+  indigo: '#818cf8',     // indigo-400 (secondary)
+  pink: '#f472b6',       // pink-400 (accent)
+  emerald: '#34d399',    // emerald-400
+  amber: '#fbbf24',      // amber-400
+  slate: '#64748b'       // slate-500
+};
 
-  const options = {
-    responsive: true,
-    maintainAspectRatio: false,
-    plugins: {
-      legend: {
-        display: false,
-      },
-      title: {
-        display: false,
-      },
-    },
-    scales: {
-      y: {
-        beginAtZero: true,
-        grid: {
-          color: 'rgba(255, 255, 255, 0.1)',
-        },
-        ticks: {
-          color: '#cbd5e1', // slate-300
-        }
-      },
-      x: {
-        grid: {
-          display: false,
-        },
-        ticks: {
-          color: '#cbd5e1', // slate-300
-        }
-      }
-    },
-  };
+// Colors for movements
+const MOVEMENT_COLORS = [
+  COLORS.blue,    // Straight
+  COLORS.pink,    // Left Turn
+  COLORS.indigo,  // Right Turn
+  COLORS.emerald  // U-Turn
+];
+
+// Colors for vehicle types
+const VEHICLE_COLORS = [
+  COLORS.blue,    // Cars
+  COLORS.emerald, // Bikes
+  COLORS.indigo,  // Trucks
+  COLORS.amber,   // Buses
+  COLORS.pink     // Auto Rickshaws
+];
+
+const CustomTooltip = ({ active, payload, label }: any) => {
+  if (active && payload && payload.length) {
+    return (
+      <div className="bg-slate-950/90 border border-slate-700/80 p-3 rounded-lg shadow-xl backdrop-blur-md">
+        <p className="text-xs font-semibold text-slate-300 mb-1">{label}</p>
+        {payload.map((item: any, index: number) => (
+          <p key={index} className="text-sm font-bold" style={{ color: item.color || item.fill }}>
+            {item.name}: {item.value}
+          </p>
+        ))}
+      </div>
+    );
+  }
+  return null;
+};
+
+const CustomPieTooltip = ({ active, payload }: any) => {
+  if (active && payload && payload.length) {
+    const data = payload[0].payload;
+    return (
+      <div className="bg-slate-950/90 border border-slate-700/80 p-3 rounded-lg shadow-xl backdrop-blur-md text-xs">
+        <p className="font-bold text-white mb-1">{data.name}</p>
+        <p className="font-semibold" style={{ color: payload[0].payload.fill }}>
+          Count: {data.value} ({data.percentage}%)
+        </p>
+      </div>
+    );
+  }
+  return null;
+};
+
+const VehicleChart: React.FC<VehicleChartProps> = ({
+  timelineData,
+  movementData,
+  vehicleCounts
+}) => {
+  // Format vehicle counts into pie format
+  const vehiclePieData = [
+    { name: 'Cars', value: vehicleCounts.car },
+    { name: 'Bikes', value: vehicleCounts.bike },
+    { name: 'Trucks', value: vehicleCounts.truck },
+    { name: 'Buses', value: vehicleCounts.bus },
+    { name: 'Auto Rickshaws', value: vehicleCounts.auto_rickshaw }
+  ].filter(item => item.value > 0);
+
+  // If no data is available, populate placeholder values for a beautiful skeleton loader/state
+  const finalVehiclePieData = vehiclePieData.length > 0 
+    ? vehiclePieData.map((item, idx) => ({
+        ...item,
+        percentage: vehicleCounts.total > 0 ? Math.round((item.value / vehicleCounts.total) * 100) : 0
+      }))
+    : [
+        { name: 'Cars', value: 0, percentage: 0 },
+        { name: 'Bikes', value: 0, percentage: 0 },
+        { name: 'Trucks', value: 0, percentage: 0 },
+        { name: 'Buses', value: 0, percentage: 0 },
+        { name: 'Auto Rickshaws', value: 0, percentage: 0 }
+      ];
+
+  // Format movement analysis into pie format
+  const movementPieData = movementData.map(item => ({
+    name: item.movement,
+    value: item.count,
+    percentage: item.percentage
+  })).filter(item => item.value > 0);
+
+  const finalMovementPieData = movementPieData.length > 0 ? movementPieData : [
+    { name: 'Straight', value: 0, percentage: 0 },
+    { name: 'Left Turn', value: 0, percentage: 0 },
+    { name: 'Right Turn', value: 0, percentage: 0 },
+    { name: 'U-Turn', value: 0, percentage: 0 }
+  ];
 
   return (
-    <div className="glass-panel p-6 h-[300px] flex flex-col">
-      <h3 className="text-slate-200 font-semibold text-lg mb-4">Vehicle Class Breakdown</h3>
-      <div className="flex-1 relative">
-        <Bar data={chartData} options={options} />
+    <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+      {/* 1. Timeline Chart - Takes 1/2 of width on large screens */}
+      <div className="glass-panel p-6 lg:col-span-2 flex flex-col h-[350px]">
+        <h3 className="text-base font-bold text-white mb-4 tracking-wide uppercase">
+          Vehicle Count Timeline
+        </h3>
+        <div className="flex-1 w-full text-xs">
+          <ResponsiveContainer width="100%" height="100%">
+            <LineChart data={timelineData} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
+              <defs>
+                <linearGradient id="colorCount" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="5%" stopColor={COLORS.blue} stopOpacity={0.8}/>
+                  <stop offset="95%" stopColor={COLORS.blue} stopOpacity={0.1}/>
+                </linearGradient>
+              </defs>
+              <CartesianGrid strokeDasharray="3 3" stroke="rgba(51, 65, 85, 0.2)" />
+              <XAxis 
+                dataKey="time" 
+                stroke={COLORS.slate} 
+                tickLine={false}
+              />
+              <YAxis 
+                stroke={COLORS.slate} 
+                tickLine={false}
+                allowDecimals={false}
+              />
+              <Tooltip content={<CustomTooltip />} />
+              <Line 
+                name="Vehicles Count"
+                type="monotone" 
+                dataKey="count" 
+                stroke={COLORS.blue} 
+                strokeWidth={3}
+                dot={{ stroke: COLORS.blue, strokeWidth: 2, r: 4, fill: '#0f172a' }}
+                activeDot={{ r: 6, strokeWidth: 0, fill: COLORS.indigo }}
+              />
+            </LineChart>
+          </ResponsiveContainer>
+        </div>
+      </div>
+
+      {/* 2. Movement Distribution Donut */}
+      <div className="glass-panel p-6 flex flex-col h-[350px]">
+        <h3 className="text-base font-bold text-white mb-4 tracking-wide uppercase">
+          Movement Distribution
+        </h3>
+        <div className="flex-1 flex items-center justify-center relative min-h-0 text-xs">
+          <ResponsiveContainer width="100%" height="100%">
+            <PieChart>
+              <Pie
+                data={finalMovementPieData}
+                cx="50%"
+                cy="45%"
+                innerRadius={60}
+                outerRadius={80}
+                paddingAngle={4}
+                dataKey="value"
+              >
+                {finalMovementPieData.map((entry, index) => (
+                  <Cell 
+                    key={`cell-${index}`} 
+                    fill={MOVEMENT_COLORS[index % MOVEMENT_COLORS.length]} 
+                    stroke="rgba(15, 23, 42, 0.6)"
+                    strokeWidth={2}
+                  />
+                ))}
+              </Pie>
+              <Tooltip content={<CustomPieTooltip />} />
+              <Legend 
+                layout="horizontal" 
+                verticalAlign="bottom" 
+                align="center"
+                iconSize={8}
+                iconType="circle"
+                wrapperStyle={{ bottom: 0, fontSize: '11px', color: '#94a3b8' }}
+              />
+            </PieChart>
+          </ResponsiveContainer>
+          {movementPieData.length === 0 && (
+            <div className="absolute inset-0 flex items-center justify-center pointer-events-none pb-8">
+              <span className="text-[11px] text-slate-500 font-medium tracking-wide">Awaiting Analysis...</span>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* 3. Vehicle Type Distribution Donut */}
+      <div className="glass-panel p-6 flex flex-col h-[350px] lg:col-span-1">
+        <h3 className="text-base font-bold text-white mb-4 tracking-wide uppercase">
+          Vehicle Type Distribution
+        </h3>
+        <div className="flex-1 flex items-center justify-center relative min-h-0 text-xs">
+          <ResponsiveContainer width="100%" height="100%">
+            <PieChart>
+              <Pie
+                data={finalVehiclePieData}
+                cx="50%"
+                cy="45%"
+                innerRadius={60}
+                outerRadius={80}
+                paddingAngle={4}
+                dataKey="value"
+              >
+                {finalVehiclePieData.map((entry, index) => (
+                  <Cell 
+                    key={`cell-${index}`} 
+                    fill={VEHICLE_COLORS[index % VEHICLE_COLORS.length]} 
+                    stroke="rgba(15, 23, 42, 0.6)"
+                    strokeWidth={2}
+                  />
+                ))}
+              </Pie>
+              <Tooltip content={<CustomPieTooltip />} />
+              <Legend 
+                layout="horizontal" 
+                verticalAlign="bottom" 
+                align="center"
+                iconSize={8}
+                iconType="circle"
+                wrapperStyle={{ bottom: 0, fontSize: '10px', color: '#94a3b8' }}
+              />
+            </PieChart>
+          </ResponsiveContainer>
+          {vehiclePieData.length === 0 && (
+            <div className="absolute inset-0 flex items-center justify-center pointer-events-none pb-8">
+              <span className="text-[11px] text-slate-500 font-medium tracking-wide">Awaiting Analysis...</span>
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );

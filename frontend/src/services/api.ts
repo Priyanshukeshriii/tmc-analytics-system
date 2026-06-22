@@ -1,52 +1,74 @@
-/**
- * api.ts — Centralised API client for the TMC backend.
- *
- * Uses the browser Fetch API (no extra deps) and reads the base URL
- * from the Vite-injected environment variable VITE_API_BASE_URL.
- */
+import axios from 'axios';
+import type { VideoMetadata, VideoProgress, VideoAnalytics } from '../types/dashboard';
+import type { DetectionResponse, VehicleRecord } from '../types/detection';
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL ?? "http://localhost:8000";
 
-/**
- * Generic fetch wrapper with error handling.
- */
-async function request<T>(
-  path: string,
-  options?: RequestInit
-): Promise<T> {
-  const url = `${API_BASE}${path}`;
-  const response = await fetch(url, options);
-
-  if (!response.ok) {
-    const errorBody = await response.text();
-    throw new Error(
-      `API error ${response.status} ${response.statusText}: ${errorBody}`
-    );
-  }
-
-  return response.json() as Promise<T>;
-}
+// Central Axios instance
+export const api = axios.create({
+  baseURL: API_BASE,
+  headers: {
+    'Content-Type': 'application/json',
+  },
+});
 
 /* ------------------------------------------------------------------ */
-/* Health                                                              */
+/* Video Upload & Analysis Endpoints                                  */
+/* ------------------------------------------------------------------ */
+
+export const uploadVideo = async (
+  file: File,
+  onUploadProgress?: (progressEvent: any) => void
+): Promise<VideoMetadata> => {
+  const formData = new FormData();
+  formData.append('file', file);
+
+  const response = await api.post<VideoMetadata>('/api/v1/videos/upload', formData, {
+    headers: {
+      'Content-Type': 'multipart/form-data',
+    },
+    onUploadProgress,
+  });
+  return response.data;
+};
+
+export const startAnalysis = async (videoId: string): Promise<{ message: string; video_id: string }> => {
+  const response = await api.post(`/api/v1/videos/${videoId}/start`);
+  return response.data;
+};
+
+export const getAnalysisProgress = async (videoId: string): Promise<VideoProgress> => {
+  const response = await api.get<VideoProgress>(`/api/v1/videos/${videoId}/progress`);
+  return response.data;
+};
+
+export const getVideoAnalytics = async (videoId: string): Promise<VideoAnalytics> => {
+  const response = await api.get<VideoAnalytics>(`/api/v1/videos/${videoId}/analytics`);
+  return response.data;
+};
+
+export const getProcessedVideoUrl = (videoId: string): string => {
+  return `${API_BASE}/api/v1/streams/${videoId}/video`;
+};
+
+export const getOriginalVideoUrl = (videoId: string): string => {
+  return `${API_BASE}/api/v1/streams/${videoId}/original`;
+};
+
+export const getExportUrl = (format: 'csv' | 'excel' | 'pdf', videoId?: string): string => {
+  const query = videoId ? `?camera_id=${videoId}` : '';
+  return `${API_BASE}/api/v1/reports/${format}${query}`;
+};
+
+/* ------------------------------------------------------------------ */
+/* Backward Compatible Fetch Implementations                          */
 /* ------------------------------------------------------------------ */
 
 export async function getHealth(): Promise<{ status: string; message: string }> {
-  return request("/health");
+  const response = await api.get<{ status: string; message: string }>("/health");
+  return response.data;
 }
 
-/* ------------------------------------------------------------------ */
-/* Detection (CV)                                                      */
-/* ------------------------------------------------------------------ */
-
-import type { DetectionResponse, VehicleRecord } from "../types/detection";
-
-/**
- * Upload an image frame and run YOLOv11 vehicle detection.
- *
- * @param file    - JPEG/PNG File or Blob
- * @param annotate - if true, the response includes a base-64 annotated frame
- */
 export async function detectFrame(
   file: File | Blob,
   annotate = false
@@ -54,19 +76,22 @@ export async function detectFrame(
   const form = new FormData();
   form.append("file", file);
 
-  return request<DetectionResponse>(
+  const response = await api.post<DetectionResponse>(
     `/api/v1/cv/detect?annotate=${annotate}`,
-    { method: "POST", body: form }
+    form,
+    {
+      headers: {
+        'Content-Type': 'multipart/form-data',
+      }
+    }
   );
+  return response.data;
 }
-
-/* ------------------------------------------------------------------ */
-/* Vehicle Detection Records (CRUD)                                    */
-/* ------------------------------------------------------------------ */
 
 export async function getDetections(
   skip = 0,
   limit = 100
 ): Promise<VehicleRecord[]> {
-  return request(`/api/v1/detections/?skip=${skip}&limit=${limit}`);
+  const response = await api.get<VehicleRecord[]>(`/api/v1/detections/?skip=${skip}&limit=${limit}`);
+  return response.data;
 }
