@@ -57,7 +57,7 @@ class TMCPipeline:
         )
         
         # 1. Initialize configurations & models
-        self.detector = Detector(DetectorConfig(confidence_threshold=0.15))
+        self.detector = Detector(DetectorConfig(confidence_threshold=0.4))
         self.tracker = Tracker(TrackerConfig())
         
         # 2. Load intersection layout
@@ -224,8 +224,10 @@ class TMCPipeline:
                 "bound_direction": mov.bound_direction,
                 "direction": mov.bound_direction,
                 "vehicle_group": vehicle_group,
+                "raw_label": raw_label,  # Bug #2: Pass raw YOLO label for accurate classification
                 "camera_id": self.stream_id,
                 "speed": mov.speed,
+                "frame_number": class_summary.frame_id,  # Bug #5: Frame position for timeline
             }
 
             logger.warning(f"EVENT CREATED: {event}")

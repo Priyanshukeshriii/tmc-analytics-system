@@ -257,26 +257,51 @@ def get_video_analytics(video_id: str, db: Session = Depends(get_db)):
         "min_speed": min_speed
     }
 
-    # Custom bucketing for timeline (e.g. 5-second buckets since first event)
+    # Bug #5: Use frame-based timeline (video time) instead of wall-clock timestamps.
+    # This ensures timeline duration matches video duration, not processing time.
     timeline = []
     if events:
-        # Sort events by timestamp
-        sorted_events = sorted(events, key=lambda x: x.timestamp)
-        first_time = sorted_events[0].timestamp
-        
-        buckets = {}
-        for e in sorted_events:
-            delta = int((e.timestamp - first_time).total_seconds())
-            interval = (delta // 5) * 5
-            buckets[interval] = buckets.get(interval, 0) + 1
-            
-        max_interval = max(buckets.keys()) if buckets else 0
-        # Ensure we display at least a few points
-        for t in range(0, max_interval + 5, 5):
-            timeline.append({
-                "time": f"{t}s",
-                "count": buckets.get(t, 0)
-            })
+        # Detect video FPS from frame numbers and timestamps
+        # Default to 30 FPS; try to infer from metadata
+        video_fps = 30.0
+
+        # Check if frame_number is available on events
+        events_with_frames = [e for e in events if e.frame_number is not None]
+
+        if events_with_frames:
+            # Use frame_number for video-time bucketing
+            sorted_events = sorted(events_with_frames, key=lambda x: x.frame_number)
+
+            buckets = {}
+            for e in sorted_events:
+                # Convert frame number to video seconds
+                video_second = e.frame_number / video_fps
+                interval = int(video_second // 5) * 5
+                buckets[interval] = buckets.get(interval, 0) + 1
+
+            max_interval = max(buckets.keys()) if buckets else 0
+            for t in range(0, max_interval + 5, 5):
+                timeline.append({
+                    "time": f"{t}s",
+                    "count": buckets.get(t, 0)
+                })
+        else:
+            # Fallback: use timestamp-based bucketing (legacy events without frame_number)
+            sorted_events = sorted(events, key=lambda x: x.timestamp)
+            first_time = sorted_events[0].timestamp
+
+            buckets = {}
+            for e in sorted_events:
+                delta = int((e.timestamp - first_time).total_seconds())
+                interval = (delta // 5) * 5
+                buckets[interval] = buckets.get(interval, 0) + 1
+
+            max_interval = max(buckets.keys()) if buckets else 0
+            for t in range(0, max_interval + 5, 5):
+                timeline.append({
+                    "time": f"{t}s",
+                    "count": buckets.get(t, 0)
+                })
     else:
         # Return empty timeline placeholder
         timeline = [{"time": "0s", "count": 0}]

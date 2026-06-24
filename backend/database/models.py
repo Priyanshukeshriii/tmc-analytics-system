@@ -33,6 +33,8 @@ class MovementEvent(Base):
     entry_direction = Column(String(20), nullable=True)
     exit_direction = Column(String(20), nullable=True)
     bound_direction = Column(String(20), nullable=True)
+    # Bug #5: Frame number for video-time-based timeline
+    frame_number = Column(Integer, nullable=True)
 
     __table_args__ = (
         # 1. Prevent duplicates: A given track ID on a given camera can only have one movement event.

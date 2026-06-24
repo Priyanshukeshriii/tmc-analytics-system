@@ -519,7 +519,14 @@ class DirectionClassifier:
         return result
 
     def _estimate_speed(self, history: list[tuple[float, float, int]]) -> float:
-        """Estimate vehicle speed from centroid trajectory history."""
+        """Estimate vehicle speed from centroid trajectory history.
+
+        Bug #6 fix: PPM is scaled proportionally to frame resolution.
+        The base PPM of 12.0 was calibrated for 640px width. At 1920px
+        that becomes 12 * (1920/640) = 36.0 pixels per meter.
+
+        Bug #4 fix: No minimum floor — stopped vehicles return 0.0.
+        """
         if len(history) < 2:
             return 0.0
 
@@ -530,8 +537,10 @@ class DirectionClassifier:
         dy = end_y - start_y
         dist_pixels = (dx**2 + dy**2)**0.5
 
-        # PPM = 12.0
-        dist_meters = dist_pixels / 12.0
+        # Scale PPM from reference resolution (640px) to actual frame width
+        base_ppm = 12.0
+        ppm = base_ppm * (self.frame_width / 640.0)
+        dist_meters = dist_pixels / ppm
 
         # Assume 30 FPS
         frames_elapsed = end_f - start_f
@@ -541,7 +550,9 @@ class DirectionClassifier:
         time_seconds = frames_elapsed / 30.0
         speed_ms = dist_meters / time_seconds
         speed_kmh = speed_ms * 3.6
-        speed_kmh = max(15.0, min(75.0, speed_kmh))  # Clamp 15-75
+
+        # No minimum floor (Bug #4); max clamp at 120 km/h
+        speed_kmh = min(120.0, max(0.0, speed_kmh))
 
         return round(speed_kmh, 1)
 

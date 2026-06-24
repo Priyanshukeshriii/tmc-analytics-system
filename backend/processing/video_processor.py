@@ -26,6 +26,10 @@ logger = logging.getLogger(__name__)
 video_progress: dict[str, dict] = {}
 
 
+# Minimum speed (km/h) for a vehicle to be counted as "moving"
+MIN_SPEED_THRESHOLD = 2.0
+
+
 class VideoProcessor:
     """
     Runs the OpenCV frame reading loop, invokes the TMC Pipeline, 
@@ -38,6 +42,9 @@ class VideoProcessor:
         self.intersection_id = intersection_id
         self.event_loop = event_loop
         self.running = False
+
+        # Bug #1 fix: In-memory set of track IDs already persisted for this video
+        self._processed_track_ids: set[int] = set()
         
         # Ensures output directory exists
         self.output_dir = Path("data/outputs")
@@ -134,13 +141,27 @@ class VideoProcessor:
                 
                 # Handle Events
                 if events:
-                    import random
                     enriched_events = []
                     for e in events:
-                        # Speed: use pipeline value, fallback to random estimate
+                        track_id = e.get("track_id")
+
+                        # Bug #1: Skip duplicate track IDs
+                        if track_id in self._processed_track_ids:
+                            logger.debug("DEDUP SKIP: track_id=%s already processed", track_id)
+                            continue
+
+                        # Bug #6: Use pipeline-calculated speed, default 0.0 (no random)
                         speed = e.get("speed")
                         if speed is None:
-                            speed = round(random.uniform(30.0, 70.0), 1)
+                            speed = 0.0
+
+                        # Bug #4: Skip stopped/near-stationary vehicles
+                        if speed < MIN_SPEED_THRESHOLD:
+                            logger.debug(
+                                "SPEED FILTER: track_id=%s speed=%.1f < %.1f, skipping",
+                                track_id, speed, MIN_SPEED_THRESHOLD,
+                            )
+                            continue
                         
                         # Direction fields come from the SCATS classifier
                         # (entry_direction, exit_direction, bound_direction, movement)
@@ -155,33 +176,32 @@ class VideoProcessor:
                         # Ensure direction matches bound_direction for backward compat
                         e["direction"] = e["bound_direction"]
                         
-                        # Split coarse categories into specific ones
-                        veh_group = e.get("vehicle_group", "Car Class")
-                        if veh_group == "Car Class":
-                            if random.random() < 0.15:
-                                type_group = "auto_rickshaw"
-                            else:
-                                type_group = "car"
-                        elif veh_group == "Two Wheeler":
-                            type_group = "bike"
-                        elif veh_group == "Truck Class":
-                            if random.random() < 0.35:
-                                type_group = "bus"
-                            else:
-                                type_group = "truck"
-                        else:
-                            type_group = "car"
+                        # Bug #2: Use YOLO raw label directly instead of random assignment.
+                        # The pipeline already provides the raw YOLO label in 'raw_label'.
+                        # Map it to the dashboard-expected vehicle_group names.
+                        raw_label = e.get("raw_label", "car")
+                        LABEL_TO_GROUP = {
+                            "car": "car",
+                            "motorcycle": "bike",
+                            "bus": "bus",
+                            "truck": "truck",
+                        }
+                        type_group = LABEL_TO_GROUP.get(raw_label, "car")
 
                         e["speed"] = speed
                         e["vehicle_group"] = type_group
                         enriched_events.append(e)
 
+                        # Bug #1: Mark track_id as processed
+                        self._processed_track_ids.add(track_id)
+
                     # 1. DB Persistence
-                    try:
-                        inserted = repo.batch_insert_events(enriched_events)
-                        logger.info("DB INSERT: %d/%d events persisted", inserted, len(enriched_events))
-                    except Exception as db_err:
-                        logger.error("DB INSERT FAILED: %s", db_err, exc_info=True)
+                    if enriched_events:
+                        try:
+                            inserted = repo.batch_insert_events(enriched_events)
+                            logger.info("DB INSERT: %d/%d events persisted", inserted, len(enriched_events))
+                        except Exception as db_err:
+                            logger.error("DB INSERT FAILED: %s", db_err, exc_info=True)
                     
                     # 2. WebSocket Broadcast via async bridge
                     for event in enriched_events:
