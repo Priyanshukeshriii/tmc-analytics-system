@@ -131,6 +131,7 @@ class EntryFilter:
         self._entry_polygon = entry_polygon
         self._active_ids: set[int] = set()
         self._ignored_ids: set[int] = set()
+        self._seen_counts: dict[int, int] = {}
 
         logger.info(
             "EntryFilter initialised | entry polygon with %d vertices.",
@@ -218,6 +219,7 @@ class EntryFilter:
         """Clear all classification state."""
         self._active_ids.clear()
         self._ignored_ids.clear()
+        self._seen_counts.clear()
         logger.info("EntryFilter state reset.")
 
     # ------------------------------------------------------------------ #
@@ -337,12 +339,20 @@ class EntryFilter:
         cx, cy = obj.bbox.center
         if point_in_polygon(self._entry_polygon, (cx, cy)):
             self._active_ids.add(tid)
+            logger.info("TRACK CREATED: %d", tid)
             logger.debug("Track #%d ACTIVATED (centroid in entry zone).", tid)
             return TrackStatus.ACTIVE
-        else:
-            self._ignored_ids.add(tid)
-            logger.debug("Track #%d IGNORED (centroid outside entry zone).", tid)
-            return TrackStatus.IGNORED
+            
+        # Outside polygon: check if it has persisted for 3 frames
+        self._seen_counts[tid] = self._seen_counts.get(tid, 0) + 1
+        if self._seen_counts[tid] >= 3:
+            self._active_ids.add(tid)
+            logger.info("TRACK CREATED: %d", tid)
+            logger.debug("Track #%d ACTIVATED (persisted 3 frames outside zone).", tid)
+            return TrackStatus.ACTIVE
+
+        # Ignore temporarily until it either hits 3 frames or disappears
+        return TrackStatus.IGNORED
 
     @staticmethod
     def _draw_vehicle_box(

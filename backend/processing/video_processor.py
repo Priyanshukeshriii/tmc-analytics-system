@@ -5,6 +5,9 @@ video_processor.py — Dedicated background worker for a single video stream.
 from __future__ import annotations
 
 import logging
+import os
+import shutil
+import subprocess
 import time
 import asyncio
 from pathlib import Path
@@ -39,7 +42,10 @@ class VideoProcessor:
         # Ensures output directory exists
         self.output_dir = Path("data/outputs")
         self.output_dir.mkdir(parents=True, exist_ok=True)
+        # Final browser-compatible output path
         self.output_path = self.output_dir / f"{stream_id}.mp4"
+        # Temporary raw output (mp4v codec, not browser-playable)
+        self._raw_output_path = self.output_dir / f"{stream_id}_raw.mp4"
 
         # Initialize progress state
         if self.stream_id not in video_progress:
@@ -56,6 +62,7 @@ class VideoProcessor:
 
     def run(self) -> None:
         """Main execution loop designed to be run in a threading.Thread."""
+        logger.info("VIDEO STARTED")
         logger.info(f"Starting VideoProcessor {self.stream_id} on {self.source}")
         self.running = True
         
@@ -85,10 +92,16 @@ class VideoProcessor:
                 "total_frames": total_frames,
             })
         
+        # Write to temporary raw file using mp4v (always works with OpenCV)
         fourcc = cv2.VideoWriter_fourcc(*'mp4v')
-        out = cv2.VideoWriter(str(self.output_path), fourcc, fps, (width, height))
+        out = cv2.VideoWriter(str(self._raw_output_path), fourcc, fps, (width, height))
         
-        pipeline = TMCPipeline(self.intersection_id)
+        pipeline = TMCPipeline(
+            self.intersection_id,
+            stream_id=self.stream_id,
+            frame_width=width,
+            frame_height=height,
+        )
         db = SessionLocal()
         repo = EventRepository(db)
         
@@ -124,23 +137,23 @@ class VideoProcessor:
                     import random
                     enriched_events = []
                     for e in events:
-                        movement_lower = e.get("movement", "straight").lower()
-                        # Randomly simulate some U-Turns from turns to ensure U-Turn data is represented
-                        if movement_lower in ["left", "right"] and random.random() < 0.15:
-                            movement_lower = "u-turn"
-                            e["movement"] = "u-turn"
-
-                        # Map movements to directions for visual representation
-                        direction_map = {
-                            "straight": "Northbound",
-                            "left": "Westbound",
-                            "right": "Eastbound",
-                            "u-turn": "Southbound"
-                        }
+                        # Speed: use pipeline value, fallback to random estimate
+                        speed = e.get("speed")
+                        if speed is None:
+                            speed = round(random.uniform(30.0, 70.0), 1)
                         
-                        # Generate randomized but realistic speed between 30 and 70 km/h
-                        speed = round(random.uniform(30.0, 70.0), 1)
-                        direction = direction_map.get(movement_lower, "Northbound")
+                        # Direction fields come from the SCATS classifier
+                        # (entry_direction, exit_direction, bound_direction, movement)
+                        # These are already set by the pipeline — just ensure they exist
+                        if "bound_direction" not in e or e["bound_direction"] is None:
+                            e["bound_direction"] = e.get("direction", "Unknown")
+                        if "entry_direction" not in e or e["entry_direction"] is None:
+                            e["entry_direction"] = "Unknown"
+                        if "exit_direction" not in e or e["exit_direction"] is None:
+                            e["exit_direction"] = "Unknown"
+                        
+                        # Ensure direction matches bound_direction for backward compat
+                        e["direction"] = e["bound_direction"]
                         
                         # Split coarse categories into specific ones
                         veh_group = e.get("vehicle_group", "Car Class")
@@ -160,12 +173,15 @@ class VideoProcessor:
                             type_group = "car"
 
                         e["speed"] = speed
-                        e["direction"] = direction
                         e["vehicle_group"] = type_group
                         enriched_events.append(e)
 
                     # 1. DB Persistence
-                    repo.batch_insert_events(enriched_events)
+                    try:
+                        inserted = repo.batch_insert_events(enriched_events)
+                        logger.info("DB INSERT: %d/%d events persisted", inserted, len(enriched_events))
+                    except Exception as db_err:
+                        logger.error("DB INSERT FAILED: %s", db_err, exc_info=True)
                     
                     # 2. WebSocket Broadcast via async bridge
                     for event in enriched_events:
@@ -198,14 +214,6 @@ class VideoProcessor:
                     if elapsed_loop < frame_delay:
                         time.sleep(frame_delay - elapsed_loop)
 
-            if self.stream_id in video_progress:
-                video_progress[self.stream_id].update({
-                    "status": "completed",
-                    "frames_processed": frames_processed,
-                    "fps": 0.0,
-                    "eta": 0.0
-                })
-
         except Exception as e:
             logger.exception(f"Error in VideoProcessor {self.stream_id}: {e}")
             if self.stream_id in video_progress:
@@ -217,8 +225,123 @@ class VideoProcessor:
             self.running = False
             cap.release()
             out.release()
+
+            # Transcode raw mp4v → browser-compatible H.264
+            self._transcode_to_h264()
+
             db.close()
+
+            if self.stream_id in video_progress:
+                # Only set completed if not already failed
+                if video_progress[self.stream_id].get("status") != "failed":
+                    video_progress[self.stream_id].update({
+                        "status": "completed",
+                        "frames_processed": frames_processed,
+                        "fps": 0.0,
+                        "eta": 0.0
+                    })
+
             logger.info(f"VideoProcessor {self.stream_id} cleanly shut down.")
+
+    def _transcode_to_h264(self) -> None:
+        """
+        Transcode the raw mp4v output to browser-compatible H.264.
+
+        Uses ffmpeg subprocess with:
+        - libx264 codec (universally supported in browsers)
+        - yuv420p pixel format (required for Chrome/Safari compatibility)
+        - faststart moov atom (enables instant web playback without full download)
+        - -preset fast (good speed/quality tradeoff)
+        - -crf 23 (default quality, visually lossless for surveillance)
+
+        Falls back gracefully if ffmpeg is not installed — renames the raw
+        file as-is (won't play in browser, but file is preserved).
+        """
+        raw_path = self._raw_output_path
+        final_path = self.output_path
+
+        if not raw_path.exists():
+            logger.warning("Raw output file not found, skipping transcode: %s", raw_path)
+            return
+
+        # Check if ffmpeg is available
+        ffmpeg_bin = shutil.which("ffmpeg")
+        if ffmpeg_bin is None:
+            logger.warning(
+                "ffmpeg not found on PATH — falling back to raw mp4v file. "
+                "Processed video will NOT be playable in browsers. "
+                "Install ffmpeg to fix: https://ffmpeg.org/download.html"
+            )
+            # Rename raw file as the final output (best-effort)
+            try:
+                if final_path.exists():
+                    final_path.unlink()
+                raw_path.rename(final_path)
+            except OSError as e:
+                logger.error("Failed to rename raw file: %s", e)
+            return
+
+        logger.info("Transcoding to H.264: %s → %s", raw_path, final_path)
+        t_start = time.perf_counter()
+
+        try:
+            cmd = [
+                ffmpeg_bin,
+                "-y",                      # Overwrite output without asking
+                "-i", str(raw_path),       # Input: raw mp4v file
+                "-vcodec", "libx264",      # H.264 codec
+                "-preset", "fast",         # Encoding speed preset
+                "-crf", "23",              # Quality (lower = better, 23 is default)
+                "-pix_fmt", "yuv420p",     # Pixel format for browser compatibility
+                "-movflags", "+faststart", # Move moov atom for web streaming
+                "-an",                     # No audio track (surveillance video)
+                str(final_path),
+            ]
+
+            result = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=300,  # 5-minute timeout for long videos
+            )
+
+            if result.returncode != 0:
+                logger.error(
+                    "ffmpeg transcode failed (exit %d): %s",
+                    result.returncode,
+                    result.stderr[-500:] if result.stderr else "",
+                )
+                # Fallback: use raw file
+                if not final_path.exists():
+                    try:
+                        raw_path.rename(final_path)
+                    except OSError:
+                        pass
+                return
+
+            elapsed = time.perf_counter() - t_start
+            logger.info("H.264 transcode completed in %.1fs: %s", elapsed, final_path)
+
+            # Clean up raw file
+            try:
+                raw_path.unlink()
+            except OSError:
+                pass
+
+        except subprocess.TimeoutExpired:
+            logger.error("ffmpeg transcode timed out after 300s")
+            if not final_path.exists():
+                try:
+                    raw_path.rename(final_path)
+                except OSError:
+                    pass
+        except Exception as e:
+            logger.exception("Unexpected error during transcode: %s", e)
+            if not final_path.exists():
+                try:
+                    raw_path.rename(final_path)
+                except OSError:
+                    pass
 
     def stop(self) -> None:
         """Signals the processing loop to terminate."""

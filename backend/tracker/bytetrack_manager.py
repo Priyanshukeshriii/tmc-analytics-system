@@ -49,7 +49,7 @@ class TrackerConfig(BaseSettings):
     # ByteTrack core parameters                                            #
     # ------------------------------------------------------------------ #
     track_activation_threshold: float = Field(
-        default=0.25,
+        default=0.1,
         ge=0.0,
         le=1.0,
         description=(
@@ -59,7 +59,7 @@ class TrackerConfig(BaseSettings):
         ),
     )
     lost_track_buffer: int = Field(
-        default=30,
+        default=60,
         gt=0,
         description=(
             "Number of frames a track is kept alive without a matching "
@@ -67,7 +67,7 @@ class TrackerConfig(BaseSettings):
         ),
     )
     minimum_matching_threshold: float = Field(
-        default=0.8,
+        default=0.35,
         ge=0.0,
         le=1.0,
         description="Minimum IoU required to match a detection to an existing track.",
@@ -120,12 +120,27 @@ class ByteTrackManager:
 
     def __init__(self, config: Optional[TrackerConfig] = None) -> None:
         self._config = config or TrackerConfig()
-        self._tracker = ByteTrack(
-        track_thresh=self._config.track_activation_threshold,
-        track_buffer=self._config.lost_track_buffer,
-        match_thresh=self._config.minimum_matching_threshold,
-        frame_rate=self._config.frame_rate,
-        )
+        
+        # supervision v0.29 changed ByteTrack constructor argument names.
+        # Try new-style args first, fall back to no-arg init if that also fails.
+        try:
+            self._tracker = ByteTrack(
+                track_activation_threshold=self._config.track_activation_threshold,
+                lost_track_buffer=self._config.lost_track_buffer,
+                minimum_matching_threshold=self._config.minimum_matching_threshold,
+                frame_rate=self._config.frame_rate,
+            )
+        except TypeError:
+            try:
+                self._tracker = ByteTrack(
+                    track_thresh=self._config.track_activation_threshold,
+                    track_buffer=self._config.lost_track_buffer,
+                    match_thresh=self._config.minimum_matching_threshold,
+                    frame_rate=self._config.frame_rate,
+                )
+            except TypeError:
+                # Last resort: default init
+                self._tracker = ByteTrack()
         logger.info(
             "ByteTrackManager initialised | activation_thresh=%.2f | "
             "lost_buffer=%d | min_match=%.2f | fps=%d",

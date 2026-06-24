@@ -135,7 +135,7 @@ const Dashboard: React.FC = () => {
     if (status === 'processing' || status === 'queued') {
       const counts = { total: 0, car: 0, bike: 0, truck: 0, bus: 0, auto_rickshaw: 0 };
       const directions = { Northbound: 0, Southbound: 0, Eastbound: 0, Westbound: 0 };
-      const movements = { straight: 0, left: 0, right: 0, 'u-turn': 0 };
+      const scatsMovements: Record<string, number> = {};
       const speeds: number[] = [];
 
       liveEvents.forEach((e) => {
@@ -145,16 +145,17 @@ const Dashboard: React.FC = () => {
         }
         counts.total++;
 
-        const dir = e.direction;
-        if (dir in directions) {
-          directions[dir as keyof typeof directions]++;
+        // Aggregate by bound_direction (approach)
+        const boundDir = e.bound_direction || e.direction;
+        if (boundDir && boundDir in directions) {
+          directions[boundDir as keyof typeof directions]++;
         }
 
-        const mov = e.movement?.toLowerCase();
-        if (mov in movements) {
-          movements[mov as keyof typeof movements]++;
-        } else if (mov && (mov.includes('u-turn') || mov.includes('u_turn'))) {
-          movements['u-turn']++;
+        // SCATS movement: "Southbound Left", "Northbound Straight", etc.
+        const movement = e.movement;
+        if (boundDir && movement) {
+          const scatsLabel = `${boundDir} ${movement}`;
+          scatsMovements[scatsLabel] = (scatsMovements[scatsLabel] || 0) + 1;
         }
 
         if (e.speed) {
@@ -169,8 +170,8 @@ const Dashboard: React.FC = () => {
           count: c,
           percentage: counts.total > 0 ? roundOne((c / counts.total) * 100) : 0
         })),
-        movements: Object.entries(movements).map(([m, c]) => ({
-          movement: m === 'straight' ? 'Straight' : m === 'left' ? 'Left Turn' : m === 'right' ? 'Right Turn' : 'U-Turn',
+        movements: Object.entries(scatsMovements).map(([label, c]) => ({
+          movement: label,
           count: c,
           percentage: counts.total > 0 ? roundOne((c / counts.total) * 100) : 0
         })),
@@ -816,29 +817,55 @@ const Dashboard: React.FC = () => {
             </div>
           </div>
 
-          {/* MOVEMENT ANALYSIS PERCENTAGES */}
+          {/* SCATS TURNING MOVEMENT ANALYSIS */}
           <div className="glass-panel p-6 border border-slate-800 space-y-4">
             <h3 className="text-sm font-bold text-white tracking-wider uppercase border-b border-slate-800/80 pb-3 flex items-center gap-2">
               <Activity className="w-4 h-4 text-accent" />
-              Movement Analysis
+              Turning Movement Counts
             </h3>
             
-            <div className="space-y-3.5">
+            <div className="space-y-3">
               {currentMovements.length > 0 ? (
-                currentMovements.map((item, idx) => (
-                  <div key={idx} className="space-y-1">
-                    <div className="flex justify-between text-xs font-semibold">
-                      <span className="text-slate-400">{item.movement}</span>
-                      <span className="text-slate-200">{item.count} ({item.percentage}%)</span>
-                    </div>
-                    <div className="w-full h-1.5 rounded-full bg-slate-950 overflow-hidden relative border border-slate-900">
-                      <div 
-                        className="h-full bg-gradient-to-r from-accent to-pink-600"
-                        style={{ width: `${item.percentage}%` }}
-                      />
-                    </div>
-                  </div>
-                ))
+                (() => {
+                  // Group movements by approach (Southbound, Northbound, etc.)
+                  const approaches = ['Southbound', 'Northbound', 'Eastbound', 'Westbound'];
+                  const approachColors: Record<string, string> = {
+                    'Southbound': 'from-orange-500 to-red-500',
+                    'Northbound': 'from-cyan-500 to-blue-500',
+                    'Eastbound': 'from-purple-500 to-pink-500',
+                    'Westbound': 'from-yellow-500 to-amber-500',
+                  };
+                  return approaches.map((approach) => {
+                    const items = currentMovements.filter(m => m.movement.startsWith(approach));
+                    const approachTotal = items.reduce((sum, i) => sum + i.count, 0);
+                    if (approachTotal === 0 && !items.length) return null;
+                    return (
+                      <div key={approach} className="space-y-1.5">
+                        <div className="flex justify-between items-center">
+                          <span className="text-[10px] font-black text-slate-500 uppercase tracking-widest">{approach}</span>
+                          <span className="text-[10px] font-bold text-slate-600">{approachTotal} total</span>
+                        </div>
+                        {items.map((item, idx) => {
+                          const turnType = item.movement.replace(`${approach} `, '');
+                          return (
+                            <div key={idx} className="space-y-0.5 pl-2 border-l-2 border-slate-800">
+                              <div className="flex justify-between text-xs font-semibold">
+                                <span className="text-slate-400">{turnType}</span>
+                                <span className="text-slate-200">{item.count} ({item.percentage}%)</span>
+                              </div>
+                              <div className="w-full h-1 rounded-full bg-slate-950 overflow-hidden relative border border-slate-900">
+                                <div 
+                                  className={`h-full bg-gradient-to-r ${approachColors[approach] || 'from-accent to-pink-600'}`}
+                                  style={{ width: `${item.percentage}%` }}
+                                />
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    );
+                  });
+                })()
               ) : (
                 <p className="text-xs text-slate-500 italic py-4 text-center">Awaiting analysis pipeline...</p>
               )}

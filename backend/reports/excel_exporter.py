@@ -10,7 +10,7 @@ from openpyxl.styles import Font, Alignment, PatternFill
 
 
 class ExcelExporter:
-    """Exports TMC analytical data to Excel format."""
+    """Exports TMC analytical data to Excel format with SCATS movement breakdown."""
 
     @staticmethod
     def generate(report_data: dict[str, Any]) -> io.BytesIO:
@@ -24,36 +24,28 @@ class ExcelExporter:
         # Define Styles
         header_font = Font(bold=True, color="FFFFFF")
         header_fill = PatternFill(start_color="4F81BD", end_color="4F81BD", fill_type="solid")
+        section_font = Font(bold=True, size=13)
         center_align = Alignment(horizontal="center")
 
         def add_header(row_num: int, text: str):
             cell = ws.cell(row=row_num, column=1, value=text)
-            cell.font = Font(bold=True, size=14)
-            ws.merge_cells(start_row=row_num, start_column=1, end_row=row_num, end_column=2)
+            cell.font = section_font
+            ws.merge_cells(start_row=row_num, start_column=1, end_row=row_num, end_column=3)
 
-        def add_table_header(row_num: int, col1: str, col2: str):
-            c1 = ws.cell(row=row_num, column=1, value=col1)
-            c2 = ws.cell(row=row_num, column=2, value=col2)
-            for c in (c1, c2):
+        def add_table_header(row_num: int, *cols: str):
+            for i, col in enumerate(cols, 1):
+                c = ws.cell(row=row_num, column=i, value=col)
                 c.font = header_font
                 c.fill = header_fill
                 c.alignment = center_align
 
-        def add_data_rows(start_row: int, data_dict: dict):
-            current_row = start_row
-            for key, val in data_dict.items():
-                ws.cell(row=current_row, column=1, value=str(key).title())
-                c2 = ws.cell(row=current_row, column=2, value=val)
-                c2.alignment = center_align
-                current_row += 1
-            return current_row
-
         # Write Summary Data
         ws.column_dimensions['A'].width = 25
         ws.column_dimensions['B'].width = 20
+        ws.column_dimensions['C'].width = 15
 
         ws.cell(row=1, column=1, value="Traffic Turning Movement Count Report").font = Font(bold=True, size=16)
-        ws.merge_cells("A1:B1")
+        ws.merge_cells("A1:C1")
         
         ws.cell(row=3, column=1, value="Date Generated:").font = Font(bold=True)
         ws.cell(row=3, column=2, value=report_data.get("generated_at", ""))
@@ -68,20 +60,57 @@ class ExcelExporter:
 
         current_row = 7
 
-        # Write Directions Table
-        add_header(current_row, "Direction Counts")
+        # SCATS Turning Movement Counts
+        add_header(current_row, "SCATS Turning Movement Counts")
+        current_row += 1
+        add_table_header(current_row, "Approach", "Movement", "Count")
+        current_row += 1
+
+        scats = report_data.get("scats_movements", {})
+        for label, count in sorted(scats.items()):
+            parts = label.rsplit(" ", 1)
+            approach = parts[0] if len(parts) == 2 else label
+            movement = parts[1] if len(parts) == 2 else ""
+            ws.cell(row=current_row, column=1, value=approach)
+            ws.cell(row=current_row, column=2, value=movement)
+            c = ws.cell(row=current_row, column=3, value=count)
+            c.alignment = center_align
+            current_row += 1
+        current_row += 2
+
+        # Entry/Exit Direction Breakdown
+        add_header(current_row, "Entry Direction Summary")
         current_row += 1
         add_table_header(current_row, "Direction", "Count")
         current_row += 1
-        current_row = add_data_rows(current_row, report_data.get("directions", {}))
+        for k, v in sorted(report_data.get("entry_directions", {}).items()):
+            ws.cell(row=current_row, column=1, value=k)
+            c = ws.cell(row=current_row, column=2, value=v)
+            c.alignment = center_align
+            current_row += 1
         current_row += 2
 
-        # Write Vehicle Class Table
+        add_header(current_row, "Exit Direction Summary")
+        current_row += 1
+        add_table_header(current_row, "Direction", "Count")
+        current_row += 1
+        for k, v in sorted(report_data.get("exit_directions", {}).items()):
+            ws.cell(row=current_row, column=1, value=k)
+            c = ws.cell(row=current_row, column=2, value=v)
+            c.alignment = center_align
+            current_row += 1
+        current_row += 2
+
+        # Vehicle Class Breakdown
         add_header(current_row, "Vehicle Class Breakdown")
         current_row += 1
         add_table_header(current_row, "Vehicle Class", "Count")
         current_row += 1
-        add_data_rows(current_row, report_data.get("vehicle_classes", {}))
+        for k, v in report_data.get("vehicle_classes", {}).items():
+            ws.cell(row=current_row, column=1, value=str(k).title())
+            c = ws.cell(row=current_row, column=2, value=v)
+            c.alignment = center_align
+            current_row += 1
 
         # Save to BytesIO
         output = io.BytesIO()

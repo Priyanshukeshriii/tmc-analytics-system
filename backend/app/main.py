@@ -16,17 +16,17 @@ async def lifespan(app: FastAPI):
         import database.models
 
         Base.metadata.create_all(bind=engine)
-        print("✅ Database tables initialized successfully.")
+        print("[OK] Database tables initialized successfully.")
     except Exception as e:
-        print(f"❌ Database initialization failed: {e}")
+        print(f"[ERROR] Database initialization failed: {e}")
 
     # Capture main asyncio loop
     try:
         loop = asyncio.get_running_loop()
         event_loop_manager.set_loop(loop)
-        print("✅ Event loop captured.")
+        print("[OK] Event loop captured.")
     except RuntimeError as e:
-        print(f"❌ Failed to capture event loop: {e}")
+        print(f"[ERROR] Failed to capture event loop: {e}")
 
     yield
 
@@ -51,7 +51,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-print("✅ CORS Enabled for:")
+print("[OK] CORS Enabled for:")
 print("   - http://localhost:5173")
 print("   - http://127.0.0.1:5173")
 

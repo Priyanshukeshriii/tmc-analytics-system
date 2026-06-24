@@ -30,12 +30,12 @@ const COLORS = {
   slate: '#64748b'       // slate-500
 };
 
-// Colors for movements
+// Colors for SCATS movements (12 types: 4 approaches × 3 turns)
 const MOVEMENT_COLORS = [
-  COLORS.blue,    // Straight
-  COLORS.pink,    // Left Turn
-  COLORS.indigo,  // Right Turn
-  COLORS.emerald  // U-Turn
+  '#f97316', '#ef4444', '#dc2626',  // Southbound: Straight, Left, Right
+  '#06b6d4', '#3b82f6', '#1d4ed8',  // Northbound: Straight, Left, Right
+  '#a855f7', '#ec4899', '#f43f5e',  // Eastbound: Straight, Left, Right
+  '#eab308', '#f59e0b', '#d97706',  // Westbound: Straight, Left, Right
 ];
 
 // Colors for vehicle types
@@ -114,10 +114,10 @@ const VehicleChart: React.FC<VehicleChartProps> = ({
   })).filter(item => item.value > 0);
 
   const finalMovementPieData = movementPieData.length > 0 ? movementPieData : [
-    { name: 'Straight', value: 0, percentage: 0 },
-    { name: 'Left Turn', value: 0, percentage: 0 },
-    { name: 'Right Turn', value: 0, percentage: 0 },
-    { name: 'U-Turn', value: 0, percentage: 0 }
+    { name: 'SB Straight', value: 0, percentage: 0 },
+    { name: 'NB Straight', value: 0, percentage: 0 },
+    { name: 'EB Straight', value: 0, percentage: 0 },
+    { name: 'WB Straight', value: 0, percentage: 0 }
   ];
 
   return (

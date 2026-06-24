@@ -8,25 +8,18 @@ Zone types
 ----------
 Each intersection configuration is a JSON object with these zone keys:
 
-* ``entry_zone``         — polygon(s) where vehicles enter the intersection.
-* ``left_exit_zone``     — polygon(s) for left-turning exit.
-* ``right_exit_zone``    — polygon(s) for right-turning exit.
-* ``straight_exit_zone`` — polygon(s) for straight-through exit.
+* ``entry_zone``   — broad polygon where vehicles are first activated.
+* ``north_zone``   — polygon covering the North approach/departure leg.
+* ``south_zone``   — polygon covering the South approach/departure leg.
+* ``east_zone``    — polygon covering the East approach/departure leg.
+* ``west_zone``    — polygon covering the West approach/departure leg.
+
+Legacy keys (``left_exit_zone``, ``right_exit_zone``, ``straight_exit_zone``)
+are accepted for backward compatibility but are not used in the new
+entry/exit direction classifier.
 
 Each zone value is a list of ``[x, y]`` coordinate pairs that define
-a closed polygon.  Polygons with ≥ 3 vertices are valid.
-
-Example JSON
-------------
-.. code-block:: json
-
-    {
-        "name": "Main St & Oak Ave",
-        "entry_zone":         [[100,200],[300,200],[300,400],[100,400]],
-        "left_exit_zone":     [[10,10],[90,10],[90,190],[10,190]],
-        "right_exit_zone":    [[400,10],[590,10],[590,190],[400,190]],
-        "straight_exit_zone": [[100,10],[300,10],[300,190],[100,190]]
-    }
+a closed polygon.  Polygons with >= 3 vertices are valid.
 
 Design
 ------
@@ -34,11 +27,9 @@ Design
   on disk; no code change or restart is required.
 * **Multi-intersection support** — each JSON file = one intersection,
   identified by its filename stem.
-* **Polygon validation** — checks vertex count, numeric types, and
-  optional convexity.
+* **Polygon validation** — checks vertex count, numeric types.
 * **Point-in-polygon queries** — ``contains_point(zone, point)`` uses
-  the ray-casting algorithm so the rest of the pipeline can ask
-  "which zone does this centroid belong to?"
+  the ray-casting algorithm.
 """
 
 from __future__ import annotations
@@ -53,13 +44,24 @@ from config.config_loader import ConfigLoader
 
 logger = logging.getLogger(__name__)
 
-# Zone keys expected in every intersection config
-ZONE_KEYS = frozenset({
+# Zone keys expected in intersection configs (new directional model)
+DIRECTIONAL_ZONE_KEYS = frozenset({
+    "north_zone",
+    "south_zone",
+    "east_zone",
+    "west_zone",
+})
+
+# Legacy zone keys (kept for backward compat)
+LEGACY_ZONE_KEYS = frozenset({
     "entry_zone",
     "left_exit_zone",
     "right_exit_zone",
     "straight_exit_zone",
 })
+
+# All recognised zone keys
+ZONE_KEYS = DIRECTIONAL_ZONE_KEYS | LEGACY_ZONE_KEYS
 
 # Minimum number of vertices for a valid polygon
 MIN_VERTICES = 3
@@ -100,20 +102,23 @@ class IntersectionConfig:
     name:
         Optional human-readable display name.
     entry_zone:
-        Polygon defining the entry region.
-    left_exit_zone:
-        Polygon defining the left-turn exit region.
-    right_exit_zone:
-        Polygon defining the right-turn exit region.
-    straight_exit_zone:
-        Polygon defining the straight-through exit region.
+        Broad polygon defining the activation region.
+    north_zone / south_zone / east_zone / west_zone:
+        Polygons for the 4 approach/departure legs.
+    left_exit_zone / right_exit_zone / straight_exit_zone:
+        Legacy exit zones (backward compat).
     metadata:
-        Any extra keys from the JSON that are not zone definitions
-        (e.g. ``description``, ``camera_id``).
+        Any extra keys from the JSON that are not zone definitions.
     """
     intersection_id: str
     name: str = ""
     entry_zone: Optional[Polygon] = None
+    # Directional zones (new model)
+    north_zone: Optional[Polygon] = None
+    south_zone: Optional[Polygon] = None
+    east_zone: Optional[Polygon] = None
+    west_zone: Optional[Polygon] = None
+    # Legacy zones (backward compat)
     left_exit_zone: Optional[Polygon] = None
     right_exit_zone: Optional[Polygon] = None
     straight_exit_zone: Optional[Polygon] = None
@@ -126,6 +131,14 @@ class IntersectionConfig:
     def zone_names(self) -> list[str]:
         """Return list of zone keys that have a valid polygon."""
         return [k for k in ZONE_KEYS if getattr(self, k, None) is not None]
+
+    def has_directional_zones(self) -> bool:
+        """Check if this config has at least 2 directional zones."""
+        count = sum(
+            1 for k in DIRECTIONAL_ZONE_KEYS
+            if getattr(self, k, None) is not None
+        )
+        return count >= 2
 
     def to_dict(self) -> dict[str, Any]:
         """Serialise back to JSON-ready dict."""
@@ -261,8 +274,8 @@ class IntersectionManager:
     >>> mgr = IntersectionManager()
     >>> mgr.load_all()               # discover and validate all files
     >>> cfg = mgr.get("main_st")     # retrieve by ID
-    >>> mgr.contains_point("main_st", "entry_zone", (150, 250))
-    True
+    >>> mgr.classify_approach_zone("main_st", (300, 50))
+    'North'
 
     Parameters
     ----------
@@ -410,8 +423,7 @@ class IntersectionManager:
         intersection_id:
             Must have been loaded via ``load_all()`` or ``load_one()``.
         zone_name:
-            One of ``entry_zone``, ``left_exit_zone``, ``right_exit_zone``,
-            ``straight_exit_zone``.
+            One of the recognised zone keys.
         point:
             ``(x, y)`` pixel coordinate (e.g. a vehicle centroid).
 
@@ -425,13 +437,38 @@ class IntersectionManager:
             return False
         return point_in_polygon(poly, point)
 
+    def classify_approach_zone(
+        self,
+        intersection_id: str,
+        point: tuple[float, float],
+    ) -> str | None:
+        """
+        Determine which directional approach zone *point* falls into.
+
+        Returns
+        -------
+        str or None
+            ``"North"``, ``"South"``, ``"East"``, ``"West"``, or ``None``
+            if the point is not inside any directional zone.
+        """
+        zone_to_direction = {
+            "north_zone": "North",
+            "south_zone": "South",
+            "east_zone": "East",
+            "west_zone": "West",
+        }
+        for zone_name, direction in zone_to_direction.items():
+            if self.contains_point(intersection_id, zone_name, point):
+                return direction
+        return None
+
     def classify_exit_zone(
         self,
         intersection_id: str,
         point: tuple[float, float],
     ) -> str | None:
         """
-        Determine which exit zone *point* falls into.
+        Legacy method: determine which exit zone *point* falls into.
 
         Returns
         -------
@@ -477,6 +514,10 @@ class IntersectionManager:
             intersection_id=intersection_id,
             name=raw.get("name", ""),
             entry_zone=zones.get("entry_zone"),
+            north_zone=zones.get("north_zone"),
+            south_zone=zones.get("south_zone"),
+            east_zone=zones.get("east_zone"),
+            west_zone=zones.get("west_zone"),
             left_exit_zone=zones.get("left_exit_zone"),
             right_exit_zone=zones.get("right_exit_zone"),
             straight_exit_zone=zones.get("straight_exit_zone"),

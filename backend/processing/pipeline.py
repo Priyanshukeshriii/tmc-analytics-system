@@ -29,11 +29,35 @@ class TMCPipeline:
     and Vehicle Mapper into a single cohesive frame processor.
     """
 
-    def __init__(self, intersection_id: str):
+    # Reference resolution that the intersection JSON configs are authored for
+    REF_WIDTH = 640
+    REF_HEIGHT = 480
+
+    def __init__(
+        self,
+        intersection_id: str,
+        stream_id: str | None = None,
+        frame_width: int = 1920,
+        frame_height: int = 1080,
+    ):
         self.intersection_id = intersection_id
+        # stream_id is the video_id used as camera_id for DB events
+        self.stream_id = stream_id or intersection_id
+        self.frame_width = frame_width
+        self.frame_height = frame_height
+        
+        # Pre-compute scale factors (config coords → actual video coords)
+        self._scale_x = frame_width / self.REF_WIDTH
+        self._scale_y = frame_height / self.REF_HEIGHT
+        logger.info(
+            "Pipeline scale factors: %.2fx × %.2fy  (%dx%d → %dx%d)",
+            self._scale_x, self._scale_y,
+            self.REF_WIDTH, self.REF_HEIGHT,
+            frame_width, frame_height,
+        )
         
         # 1. Initialize configurations & models
-        self.detector = Detector(DetectorConfig(confidence_threshold=0.3))
+        self.detector = Detector(DetectorConfig(confidence_threshold=0.15))
         self.tracker = Tracker(TrackerConfig())
         
         # 2. Load intersection layout
@@ -46,29 +70,72 @@ class TMCPipeline:
         self.layout = self.layout_manager.get(intersection_id)
         if not self.layout:
             raise ValueError(f"Intersection {intersection_id} not found.")
+
+        # 3. Scale all zone polygons from reference resolution to actual video resolution
+        # Entry zone (activation gate)
+        self.layout.entry_zone = self._scale_polygon(self.layout.entry_zone)
+        
+        # Directional zones (N/S/E/W) — new model
+        self.layout.north_zone = self._scale_polygon(self.layout.north_zone)
+        self.layout.south_zone = self._scale_polygon(self.layout.south_zone)
+        self.layout.east_zone = self._scale_polygon(self.layout.east_zone)
+        self.layout.west_zone = self._scale_polygon(self.layout.west_zone)
+        
+        # Legacy zones (backward compat)
+        self.layout.left_exit_zone = self._scale_polygon(self.layout.left_exit_zone)
+        self.layout.right_exit_zone = self._scale_polygon(self.layout.right_exit_zone)
+        self.layout.straight_exit_zone = self._scale_polygon(self.layout.straight_exit_zone)
+
+        # Update the manager's cached config so zone queries see scaled coords
+        self.layout_manager._intersections[intersection_id] = self.layout
             
-        # 3. Initialize logic modules
+        # 4. Initialize logic modules with SCALED polygons
         self.entry_filter = EntryFilter(self.layout.entry_zone)
         
         self.direction_classifier = DirectionClassifier(
-        self.layout_manager,
-        self.intersection_id
-)
+            self.layout_manager,
+            self.intersection_id,
+            frame_width=frame_width,
+            frame_height=frame_height,
+        )
 
         self.vehicle_mapper = VehicleMapper()
         
-        # 4. Supervision Annotators
+        # 5. Supervision Annotators
         self.box_annotator = sv.BoxAnnotator(thickness=2)
         self.label_annotator = sv.LabelAnnotator(text_scale=0.5, text_thickness=1)
         self.trace_annotator = sv.TraceAnnotator(thickness=2, trace_length=30)
         
         # Cache zone polygons for drawing
         self.entry_polygon = self.polygon_to_numpy(self.layout.entry_zone)
-        self.exit_polygons = {
-            "straight": self.polygon_to_numpy(self.layout.straight_exit_zone),
-            "left": self.polygon_to_numpy(self.layout.left_exit_zone),
-            "right": self.polygon_to_numpy(self.layout.right_exit_zone)
+        
+        # Directional zone polygons for annotation
+        self.directional_polygons = {
+            "North": self.polygon_to_numpy(self.layout.north_zone),
+            "South": self.polygon_to_numpy(self.layout.south_zone),
+            "East": self.polygon_to_numpy(self.layout.east_zone),
+            "West": self.polygon_to_numpy(self.layout.west_zone),
         }
+
+    def _scale_polygon(self, poly) -> Any:
+        """
+        Scale a Polygon object's coordinates from the reference resolution
+        (REF_WIDTH × REF_HEIGHT) to the actual video frame dimensions.
+        Returns None if the input polygon is None.
+        """
+        if poly is None:
+            return None
+
+        from config.intersection_manager import Polygon as ZonePolygon
+        scaled_points = poly.points.copy()
+        scaled_points[:, 0] = scaled_points[:, 0] * self._scale_x
+        scaled_points[:, 1] = scaled_points[:, 1] * self._scale_y
+        logger.info(
+            "Scaled polygon: %s → %s",
+            poly.points.tolist(),
+            scaled_points.tolist(),
+        )
+        return ZonePolygon(points=scaled_points)
 
     @staticmethod
     def polygon_to_numpy(poly: Any) -> np.ndarray | None:
@@ -120,21 +187,55 @@ class TMCPipeline:
         # 3. Filter (Entry Zone)
         filtered_result = self.entry_filter.filter(tracking_result, frame=None, annotate=False)
         
-        # 4. Classify Movements
-        class_summary = self.direction_classifier.classify(filtered_result, frame=None, annotate=False)
-        
-        # 5. Map Vehicle Groups
+        # 4. Classify Movements (Entry/Exit Direction Model)
+        class_summary = self.direction_classifier.classify(
+            filtered_result,
+            frame=None,
+            annotate=False
+        )
+        # DEBUG LOGS
+        logger.warning("=" * 60)
+        logger.warning(f"ACTIVE OBJECTS: {len(filtered_result.active)}")
+        logger.warning(f"NEW MOVEMENTS: {len(class_summary.new_movements)}")
+                
+        # 5. Map Vehicle Groups and create events
         for mov in class_summary.new_movements:
-            raw_label = self.detector.config.class_label_map.get(mov.class_id, "unknown")
-            vehicle_group = self.vehicle_mapper.map_label(raw_label)
-            
+
+            logger.warning(
+                f"MOVEMENT DETECTED -> "
+                f"track_id={mov.track_id}, "
+                f"entry={mov.entry_direction}, "
+                f"exit={mov.exit_direction}, "
+                f"movement={mov.bound_direction} {mov.movement}"
+            )
+
+            raw_label = self.detector.config.class_label_map.get(
+                mov.class_id,
+                "unknown"
+            )
+
+            vehicle_group = self.vehicle_mapper.get_group(raw_label)
+
             event = {
                 "track_id": mov.track_id,
                 "movement": mov.movement,
+                "entry_direction": mov.entry_direction,
+                "exit_direction": mov.exit_direction,
+                "bound_direction": mov.bound_direction,
+                "direction": mov.bound_direction,
                 "vehicle_group": vehicle_group,
-                "camera_id": self.intersection_id
+                "camera_id": self.stream_id,
+                "speed": mov.speed,
             }
+
+            logger.warning(f"EVENT CREATED: {event}")
+
             completed_events.append(event)
+
+        logger.warning(
+            f"EVENTS RETURNED TO VIDEO PROCESSOR: {len(completed_events)}"
+        )
+        logger.warning("=" * 60)
                 
         # Create a subset of detections for annotation (only active vehicles)
         active_objects = filtered_result.active
@@ -153,23 +254,31 @@ class TMCPipeline:
         else:
             active_dets = sv.Detections.empty()
             
-        # 4. Annotate
+        # 6. Annotate
         annotated_frame = self._annotate(frame.copy(), active_dets)
         
         return annotated_frame, completed_events
 
     def _annotate(self, frame: np.ndarray, detections: sv.Detections) -> np.ndarray:
         """Draws tracking boxes, traces, and ROI polygons."""
-        # Draw ROIs
+        # Draw entry zone
         if self.entry_polygon is not None and len(self.entry_polygon) > 0:
             cv2.polylines(frame, [self.entry_polygon], isClosed=True, color=(0, 255, 255), thickness=2)
             cv2.putText(frame, "Entry", tuple(self.entry_polygon[0]), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 255), 2)
-            
-        colors = {"straight": (255, 0, 0), "left": (0, 0, 255), "right": (0, 255, 0)}
-        for m, poly in self.exit_polygons.items():
+        
+        # Draw directional zones (N/S/E/W)
+        zone_colors = {
+            "North": (255, 200, 0),     # Cyan-ish
+            "South": (0, 200, 255),     # Orange-ish
+            "East": (255, 0, 255),      # Magenta
+            "West": (0, 255, 255),      # Yellow
+        }
+        for direction, poly in self.directional_polygons.items():
             if poly is not None and len(poly) > 0:
-                cv2.polylines(frame, [poly], isClosed=True, color=colors[m], thickness=2)
-                cv2.putText(frame, f"Exit {m.title()}", tuple(poly[0]), cv2.FONT_HERSHEY_SIMPLEX, 0.7, colors[m], 2)
+                color = zone_colors[direction]
+                cv2.polylines(frame, [poly], isClosed=True, color=color, thickness=2)
+                cx, cy = int(poly[:, 0].mean()), int(poly[:, 1].mean())
+                cv2.putText(frame, f"{direction}", (cx - 20, cy), cv2.FONT_HERSHEY_SIMPLEX, 0.6, color, 2)
 
         if len(detections) > 0:
             labels = []
@@ -177,7 +286,13 @@ class TMCPipeline:
                 tracker_id = detections.tracker_id[i]
                 class_id = detections.class_id[i]
                 raw_label = self.detector.config.class_label_map.get(int(class_id), "unknown")
-                labels.append(f"#{tracker_id} {raw_label}")
+                
+                # Show movement if classified
+                decision = self.direction_classifier.get_decision(tracker_id)
+                if decision:
+                    labels.append(f"#{tracker_id} {decision.bound_direction} {decision.movement}")
+                else:
+                    labels.append(f"#{tracker_id} {raw_label}")
                 
             frame = self.trace_annotator.annotate(scene=frame, detections=detections)
             frame = self.box_annotator.annotate(scene=frame, detections=detections)

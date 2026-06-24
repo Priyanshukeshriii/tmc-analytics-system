@@ -35,7 +35,7 @@ export interface DirectionData {
 }
 
 export interface MovementData {
-  movement: string;
+  movement: string;       // "Southbound Left", "Northbound Straight", etc.
   count: number;
   percentage: number;
 }

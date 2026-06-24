@@ -2,6 +2,7 @@
 reports.py — FastAPI endpoints for downloading analytics reports.
 """
 
+import logging
 from fastapi import APIRouter, Depends
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
@@ -9,6 +10,7 @@ from sqlalchemy.orm import Session
 from database.database import get_db
 from reports.report_generator import ReportGenerator
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
@@ -21,6 +23,7 @@ def download_csv_report(
     generator = ReportGenerator(db)
     csv_io = generator.generate_csv(camera_id)
     
+    logger.info("CSV GENERATED")
     return StreamingResponse(
         csv_io, 
         media_type="text/csv",

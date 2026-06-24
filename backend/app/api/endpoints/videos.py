@@ -101,8 +101,13 @@ async def upload_video(
     summary="Start traffic movement analysis on the uploaded video",
 )
 def start_analysis(video_id: str):
+    logger.info("START ANALYSIS request for video_id=%s", video_id)
     # Verify video progress exists
     if video_id not in video_progress:
+        logger.warning(
+            "Video '%s' not found in progress. Known: %s",
+            video_id, list(video_progress.keys())
+        )
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Video ID {video_id} not found."
@@ -176,9 +181,10 @@ def get_video_analytics(video_id: str, db: Session = Depends(get_db)):
         "auto_rickshaw": 0
     }
 
-    # Group counts
+    # SCATS-style aggregation
     direction_counts = {"Northbound": 0, "Southbound": 0, "Eastbound": 0, "Westbound": 0}
-    movement_counts = {"straight": 0, "left": 0, "right": 0, "u-turn": 0}
+    movement_counts: dict[str, int] = {}  # "Southbound Left": count
+    movement_type_counts = {"Straight": 0, "Left": 0, "Right": 0, "U-Turn": 0}
     speeds = []
 
     for e in events:
@@ -187,44 +193,58 @@ def get_video_analytics(video_id: str, db: Session = Depends(get_db)):
         if group in counts:
             counts[group] += 1
         
-        # Directions
-        direction = e.direction
-        if direction in direction_counts:
-            direction_counts[direction] += 1
+        # Bound Direction (approach)
+        bound_dir = e.bound_direction or e.direction
+        if bound_dir in direction_counts:
+            direction_counts[bound_dir] += 1
             
-        # Movements
-        movement = e.movement.lower()
-        if movement in movement_counts:
-            movement_counts[movement] += 1
-        elif "u-turn" in movement or "u_turn" in movement:
-            movement_counts["u-turn"] += 1
+        # SCATS Movement: "Southbound Left", "Northbound Straight", etc.
+        movement = e.movement or "Unknown"
+        scats_label = f"{bound_dir} {movement}" if bound_dir else movement
+        movement_counts[scats_label] = movement_counts.get(scats_label, 0) + 1
+        
+        # Simple movement type count
+        if movement in movement_type_counts:
+            movement_type_counts[movement] += 1
             
         # Speeds
         if e.speed is not None:
             speeds.append(e.speed)
 
-    # Compile direction analysis with percentages
+    # Compile direction analysis with percentages (by bound direction)
     direction_analysis = []
     for d, c in direction_counts.items():
         pct = round((c / total * 100), 1) if total > 0 else 0.0
         direction_analysis.append({"direction": d, "count": c, "percentage": pct})
 
-    # Compile movement analysis with percentages
+    # Compile SCATS movement analysis with percentages
+    # Show all 12 possible movements, sorted by approach
+    all_scats_movements = [
+        "Southbound Straight", "Southbound Left", "Southbound Right",
+        "Northbound Straight", "Northbound Left", "Northbound Right",
+        "Eastbound Straight", "Eastbound Left", "Eastbound Right",
+        "Westbound Straight", "Westbound Left", "Westbound Right",
+    ]
+    
     movement_analysis = []
-    for m, c in movement_counts.items():
+    for label in all_scats_movements:
+        c = movement_counts.get(label, 0)
         pct = round((c / total * 100), 1) if total > 0 else 0.0
-        # Map label for presentation (straight -> Straight, left -> Left Turn, right -> Right Turn, u-turn -> U-Turn)
-        presentation_map = {
-            "straight": "Straight",
-            "left": "Left Turn",
-            "right": "Right Turn",
-            "u-turn": "U-Turn"
-        }
         movement_analysis.append({
-            "movement": presentation_map.get(m, m.title()),
+            "movement": label,
             "count": c,
             "percentage": pct
         })
+    
+    # Add U-Turn entries if any exist
+    for label, c in movement_counts.items():
+        if "U-Turn" in label and label not in all_scats_movements:
+            pct = round((c / total * 100), 1) if total > 0 else 0.0
+            movement_analysis.append({
+                "movement": label,
+                "count": c,
+                "percentage": pct
+            })
 
     # Speed metrics
     avg_speed = round(sum(speeds) / len(speeds), 1) if speeds else 0.0
@@ -261,18 +281,18 @@ def get_video_analytics(video_id: str, db: Session = Depends(get_db)):
         # Return empty timeline placeholder
         timeline = [{"time": "0s", "count": 0}]
 
-    # Generate spatial heatmap coordinates based on counts to simulate trajectory exits
+    # Generate spatial heatmap coordinates based on directional zones
     heatmap_data = []
     for e in events:
-        mov = e.movement.lower()
-        if "left" in mov:
-            base_x, base_y = 55, 145
-        elif "right" in mov:
-            base_x, base_y = 520, 145
-        elif "straight" in mov:
-            base_x, base_y = 200, 145
-        else: # U-turn
-            base_x, base_y = 200, 390
+        exit_dir = e.exit_direction or "North"
+        # Place heatmap points near the exit zone
+        zone_centers = {
+            "North": (320, 60),
+            "South": (320, 420),
+            "East":  (565, 240),
+            "West":  (75, 240),
+        }
+        base_x, base_y = zone_centers.get(exit_dir, (320, 240))
             
         for _ in range(3):
             heatmap_data.append({
@@ -282,18 +302,9 @@ def get_video_analytics(video_id: str, db: Session = Depends(get_db)):
             })
 
     # Summary report metrics
-    most_common_mov = max(movement_counts, key=movement_counts.get) if total > 0 else "N/A"
-    presentation_map = {
-        "straight": "Straight",
-        "left": "Left Turn",
-        "right": "Right Turn",
-        "u-turn": "U-Turn",
-        "u_turn": "U-Turn",
-        "N/A": "N/A"
-    }
+    most_common = max(movement_counts, key=movement_counts.get) if movement_counts else "N/A"
     
     # Calculate congestion level based on count
-    # 0-10 = Low, 11-30 = Moderate, 30+ = High
     if total == 0:
         congestion = "Low"
     elif total < 15:
@@ -305,12 +316,13 @@ def get_video_analytics(video_id: str, db: Session = Depends(get_db)):
 
     summary = {
         "total_vehicles": total,
-        "peak_traffic_time": "16:15" if total > 0 else "N/A", # placeholder
+        "peak_traffic_time": "16:15" if total > 0 else "N/A",  # placeholder
         "average_speed": avg_speed,
-        "most_common_movement": presentation_map.get(most_common_mov, most_common_mov),
+        "most_common_movement": most_common,
         "congestion_level": congestion
     }
 
+    logger.info("ANALYTICS GENERATED")
     return {
         "video_id": video_id,
         "vehicle_counts": counts,
@@ -321,3 +333,4 @@ def get_video_analytics(video_id: str, db: Session = Depends(get_db)):
         "heatmap": heatmap_data,
         "summary": summary
     }
+
