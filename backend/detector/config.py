@@ -28,7 +28,7 @@ class DetectorConfig(BaseSettings):
     # Detection thresholds                                                 #
     # ------------------------------------------------------------------ #
     confidence_threshold: float = Field(
-        default=0.4,
+        default=0.5,
         ge=0.0,
         le=1.0,
         description="Minimum confidence score for a detection to be kept.",

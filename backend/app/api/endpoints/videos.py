@@ -8,7 +8,7 @@ import random
 from typing import Any
 
 import cv2
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status, BackgroundTasks
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status, BackgroundTasks
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
@@ -31,8 +31,23 @@ UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
     summary="Upload a traffic video file",
 )
 async def upload_video(
-    file: UploadFile = File(description="Traffic video file (MP4, AVI, MOV, MKV)")
+    file: UploadFile = File(description="Traffic video file (MP4, AVI, MOV, MKV)"),
+    analysis_mode: str = Form(default="all"),
+    target_direction: str = Form(default=None)
 ):
+    # Validate analysis mode
+    if analysis_mode not in ["all", "single"]:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid analysis_mode")
+    
+    # Validate target direction if single mode
+    valid_directions = ["northbound", "southbound", "eastbound", "westbound"]
+    if analysis_mode == "single":
+        if not target_direction or target_direction.lower() not in valid_directions:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST, 
+                detail=f"Invalid target_direction. Must be one of: {valid_directions}"
+            )
+
     # Validate extension
     ext = Path(file.filename).suffix.lower()
     if ext not in [".mp4", ".avi", ".mov", ".mkv"]:
@@ -78,6 +93,8 @@ async def upload_video(
         "video_id": video_id,
         "filename": file.filename,
         "status": "uploaded",
+        "analysis_mode": analysis_mode,
+        "target_direction": target_direction.lower() if analysis_mode == "single" and target_direction else None,
         "total_frames": total_frames,
         "frames_processed": 0,
         "fps": 0.0,
@@ -88,6 +105,8 @@ async def upload_video(
     return {
         "video_id": video_id,
         "filename": file.filename,
+        "analysis_mode": analysis_mode,
+        "target_direction": target_direction.lower() if analysis_mode == "single" and target_direction else None,
         "total_frames": total_frames,
         "duration": round(duration, 2),
         "fps": round(fps, 2),
@@ -167,6 +186,11 @@ def get_progress(video_id: str):
     summary="Get aggregated traffic analytics for a specific video run",
 )
 def get_video_analytics(video_id: str, db: Session = Depends(get_db)):
+    # Get analysis settings
+    progress = video_progress.get(video_id, {})
+    analysis_mode = progress.get("analysis_mode", "all")
+    target_direction = progress.get("target_direction")
+
     # Retrieve all movement events for this video
     events = db.query(MovementEvent).filter(MovementEvent.camera_id == video_id).all()
 
@@ -184,7 +208,7 @@ def get_video_analytics(video_id: str, db: Session = Depends(get_db)):
     # SCATS-style aggregation
     direction_counts = {"Northbound": 0, "Southbound": 0, "Eastbound": 0, "Westbound": 0}
     movement_counts: dict[str, int] = {}  # "Southbound Left": count
-    movement_type_counts = {"Straight": 0, "Left": 0, "Right": 0, "U-Turn": 0}
+    movement_type_counts = {"Straight": 0, "Left": 0, "Right": 0}
     speeds = []
 
     for e in events:
@@ -236,15 +260,6 @@ def get_video_analytics(video_id: str, db: Session = Depends(get_db)):
             "percentage": pct
         })
     
-    # Add U-Turn entries if any exist
-    for label, c in movement_counts.items():
-        if "U-Turn" in label and label not in all_scats_movements:
-            pct = round((c / total * 100), 1) if total > 0 else 0.0
-            movement_analysis.append({
-                "movement": label,
-                "count": c,
-                "percentage": pct
-            })
 
     # Speed metrics
     avg_speed = round(sum(speeds) / len(speeds), 1) if speeds else 0.0
@@ -350,6 +365,8 @@ def get_video_analytics(video_id: str, db: Session = Depends(get_db)):
     logger.info("ANALYTICS GENERATED")
     return {
         "video_id": video_id,
+        "analysis_mode": analysis_mode,
+        "target_direction": target_direction,
         "vehicle_counts": counts,
         "direction_analysis": direction_analysis,
         "movement_analysis": movement_analysis,

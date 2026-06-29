@@ -176,6 +176,19 @@ class VideoProcessor:
                         # Ensure direction matches bound_direction for backward compat
                         e["direction"] = e["bound_direction"]
                         
+                        # NEW: Filter by analysis mode and target direction
+                        progress_info = video_progress.get(self.stream_id, {})
+                        analysis_mode = progress_info.get("analysis_mode", "all")
+                        target_direction = progress_info.get("target_direction")
+                        
+                        if analysis_mode == "single" and target_direction:
+                            if e["bound_direction"].lower() != target_direction.lower():
+                                logger.debug(
+                                    "DIRECTION FILTER: track_id=%s bound_direction=%s != target_direction=%s, skipping",
+                                    track_id, e["bound_direction"], target_direction
+                                )
+                                continue
+                        
                         # Bug #2: Use YOLO raw label directly instead of random assignment.
                         # The pipeline already provides the raw YOLO label in 'raw_label'.
                         # Map it to the dashboard-expected vehicle_group names.

@@ -21,3 +21,12 @@ build/
 # System files
 .DS_Store
 Thumbs.db
+
+# Uploaded videos
+backend/data/uploads/
+
+# Processed videos
+backend/data/outputs/
+
+# Optional cache
+backend/data/temp/

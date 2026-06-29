@@ -50,6 +50,10 @@ const Dashboard: React.FC = () => {
   const [isConnected, setIsConnected] = useState(false);
   const [liveEvents, setLiveEvents] = useState<any[]>([]);
   const [isDragging, setIsDragging] = useState(false);
+  
+  // New Single Direction Feature States
+  const [analysisMode, setAnalysisMode] = useState("all");
+  const [targetDirection, setTargetDirection] = useState("southbound");
 
   // Synchronized Player State
   const originalVideoRef = useRef<HTMLVideoElement>(null);
@@ -278,7 +282,7 @@ const Dashboard: React.FC = () => {
     e.preventDefault();
     setIsDragging(false);
     if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-      handleUpload(e.dataTransfer.files[0]);
+      handleUpload(e.dataTransfer.files[0], analysisMode, targetDirection);
     }
   };
 
@@ -309,6 +313,15 @@ const Dashboard: React.FC = () => {
             </h1>
             <p className="text-xs font-semibold text-slate-400">
               High-Precision Turning Count Dashboard
+              {metadata?.analysis_mode === 'single' ? (
+                <span className="ml-2 px-2 py-0.5 bg-indigo-500/20 text-indigo-300 rounded border border-indigo-500/30">
+                  {metadata.target_direction?.toUpperCase()} ONLY
+                </span>
+              ) : metadata ? (
+                <span className="ml-2 px-2 py-0.5 bg-slate-800 text-slate-300 rounded border border-slate-700">
+                  ALL DIRECTIONS
+                </span>
+              ) : null}
             </p>
           </div>
         </div>
@@ -366,13 +379,46 @@ const Dashboard: React.FC = () => {
               <FileUp className="w-4.5 h-4.5 text-primary" />
               Upload Source
             </h3>
+            
+            {/* Analysis Options */}
+            {(status === 'idle' || status === 'uploading') && (
+              <div className="mb-4 space-y-3 p-3 bg-slate-950/40 rounded-xl border border-slate-800">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-400 mb-1">Analysis Mode</label>
+                  <select 
+                    value={analysisMode} 
+                    onChange={(e) => setAnalysisMode(e.target.value)}
+                    className="w-full bg-slate-900 border border-slate-700 text-slate-200 text-sm rounded-lg p-2 outline-none focus:border-primary transition-colors"
+                  >
+                    <option value="all">Analyze All Directions</option>
+                    <option value="single">Analyze Single Direction</option>
+                  </select>
+                </div>
+                
+                {analysisMode === "single" && (
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-400 mb-1">Select Direction</label>
+                    <select 
+                      value={targetDirection} 
+                      onChange={(e) => setTargetDirection(e.target.value)}
+                      className="w-full bg-slate-900 border border-slate-700 text-slate-200 text-sm rounded-lg p-2 outline-none focus:border-primary transition-colors"
+                    >
+                      <option value="northbound">Northbound (Vehicles entering from South)</option>
+                      <option value="southbound">Southbound (Vehiclesentering from North)</option>
+                      <option value="eastbound">Eastbound (Vehicles entering from West)</option>
+                      <option value="westbound">Westbound (Vehicles entering from East)</option>
+                    </select>
+                  </div>
+                )}
+              </div>
+            )}
 
             {status === 'idle' || status === 'uploading' ? (
               <div className="flex flex-col items-center justify-center border border-dashed border-slate-700/60 rounded-xl py-8 px-4 bg-slate-950/40 text-center relative group">
                 <input 
                   type="file" 
                   accept=".mp4,.avi,.mov,.mkv" 
-                  onChange={(e) => e.target.files && handleUpload(e.target.files[0])}
+                  onChange={(e) => e.target.files && handleUpload(e.target.files[0], analysisMode, targetDirection)}
                   className="absolute inset-0 opacity-0 cursor-pointer w-full h-full z-10"
                 />
                 <Upload className="w-10 h-10 text-slate-500 group-hover:text-primary transition-colors duration-300 mb-3 animate-pulse" />
@@ -737,7 +783,14 @@ const Dashboard: React.FC = () => {
           {/* VEHICLE COUNTS breakdown cards */}
           <div className="glass-panel p-6 border border-slate-800 space-y-4">
             <h3 className="text-sm font-bold text-white tracking-wider uppercase border-b border-slate-800/80 pb-3 flex items-center justify-between">
-              <span>Vehicle Counts Tally</span>
+              <span>
+                Vehicle Counts Tally
+                {(analytics?.analysis_mode === 'single' || metadata?.analysis_mode === 'single') && (
+                  <span className="ml-2 text-xs text-indigo-400 normal-case">
+                    ({(analytics?.target_direction || metadata?.target_direction || 'Single').toUpperCase()} Direction)
+                  </span>
+                )}
+              </span>
               <span className="px-2 py-0.5 rounded bg-primary/10 border border-primary/20 text-[10px] font-black text-primary font-mono tracking-wider">LIVE</span>
             </h3>
 
@@ -797,20 +850,44 @@ const Dashboard: React.FC = () => {
             
             <div className="space-y-3.5">
               {currentDirections.length > 0 ? (
-                currentDirections.map((item, idx) => (
-                  <div key={idx} className="space-y-1">
-                    <div className="flex justify-between text-xs font-semibold">
-                      <span className="text-slate-400">{item.direction}</span>
-                      <span className="text-slate-200">{item.count} ({item.percentage}%)</span>
+                (analytics?.analysis_mode === 'single' || metadata?.analysis_mode === 'single') ? (
+                  // Show only target direction for single mode
+                  (() => {
+                    const target = (analytics?.target_direction || metadata?.target_direction || '').toLowerCase();
+                    const item = currentDirections.find(d => d.direction.toLowerCase() === target) || { direction: target, count: currentCounts.total, percentage: 100 };
+                    
+                    return (
+                      <div className="space-y-1">
+                        <div className="flex justify-between text-xs font-semibold">
+                          <span className="text-slate-400 capitalize">{item.direction}</span>
+                          <span className="text-slate-200">{item.count} (100%)</span>
+                        </div>
+                        <div className="w-full h-1.5 rounded-full bg-slate-950 overflow-hidden relative border border-slate-900">
+                          <div 
+                            className="h-full bg-gradient-to-r from-primary to-indigo-500"
+                            style={{ width: `100%` }}
+                          />
+                        </div>
+                      </div>
+                    );
+                  })()
+                ) : (
+                  // Show all directions for all mode
+                  currentDirections.map((item, idx) => (
+                    <div key={idx} className="space-y-1">
+                      <div className="flex justify-between text-xs font-semibold">
+                        <span className="text-slate-400">{item.direction}</span>
+                        <span className="text-slate-200">{item.count} ({item.percentage}%)</span>
+                      </div>
+                      <div className="w-full h-1.5 rounded-full bg-slate-950 overflow-hidden relative border border-slate-900">
+                        <div 
+                          className="h-full bg-gradient-to-r from-primary to-indigo-500"
+                          style={{ width: `${item.percentage}%` }}
+                        />
+                      </div>
                     </div>
-                    <div className="w-full h-1.5 rounded-full bg-slate-950 overflow-hidden relative border border-slate-900">
-                      <div 
-                        className="h-full bg-gradient-to-r from-primary to-indigo-500"
-                        style={{ width: `${item.percentage}%` }}
-                      />
-                    </div>
-                  </div>
-                ))
+                  ))
+                )
               ) : (
                 <p className="text-xs text-slate-500 italic py-4 text-center">Awaiting analysis pipeline...</p>
               )}

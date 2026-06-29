@@ -6,6 +6,8 @@ export interface VideoMetadata {
   fps: number;
   width: number;
   height: number;
+  analysis_mode?: string;
+  target_direction?: string | null;
 }
 
 export interface VideoProgress {
@@ -67,6 +69,8 @@ export interface SummaryReport {
 
 export interface VideoAnalytics {
   video_id: string;
+  analysis_mode?: string;
+  target_direction?: string | null;
   vehicle_counts: VehicleCounts;
   direction_analysis: DirectionData[];
   movement_analysis: MovementData[];

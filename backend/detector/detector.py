@@ -276,6 +276,18 @@ class Detector:
                 conf: float = float(boxes.conf[i])
                 cls_id: int = int(boxes.cls[i])
                 label: str = self._config.class_label_map.get(cls_id, "unknown")
+                
+                width = x2 - x1
+                height = y2 - y1
+                area = width * height
+                
+                # Bike area check: reject if bounding box is too large
+                if cls_id == 3 and area > 50000:
+                    label = "unknown"
+                    
+                # Auto rickshaw heuristic: based on size and aspect ratio
+                if 10000 < area < 30000 and width > height * 1.2:
+                    label = "auto_rickshaw"
 
                 det = DetectionResult(
                     bbox=BoundingBox(

@@ -18,10 +18,16 @@ export const api = axios.create({
 
 export const uploadVideo = async (
   file: File,
+  analysisMode: string = "all",
+  targetDirection: string = "",
   onUploadProgress?: (progressEvent: any) => void
 ): Promise<VideoMetadata> => {
   const formData = new FormData();
   formData.append('file', file);
+  formData.append('analysis_mode', analysisMode);
+  if (analysisMode === "single" && targetDirection) {
+    formData.append('target_direction', targetDirection);
+  }
 
   const response = await api.post<VideoMetadata>('/api/v1/videos/upload', formData, {
     headers: {

@@ -33,40 +33,7 @@ from tracker.tracker import TrackedObject
 logger = logging.getLogger(__name__)
 
 
-# =========================================================================== #
-# SCATS Movement Lookup Table                                                  #
-# =========================================================================== #
-
-MOVEMENT_MAP: dict[tuple[str, str], tuple[str, str]] = {
-    # South Approach
-    ("South", "North"): ("Southbound", "Straight"),
-    ("South", "East"):  ("Southbound", "Left"),
-    ("South", "West"):  ("Southbound", "Right"),
-
-    # North Approach
-    ("North", "South"): ("Northbound", "Straight"),
-    ("North", "West"):  ("Northbound", "Left"),
-    ("North", "East"):  ("Northbound", "Right"),
-
-    # East Approach
-    ("East", "West"):   ("Eastbound", "Straight"),
-    ("East", "South"):  ("Eastbound", "Left"),
-    ("East", "North"):  ("Eastbound", "Right"),
-
-    # West Approach
-    ("West", "East"):   ("Westbound", "Straight"),
-    ("West", "North"):  ("Westbound", "Left"),
-    ("West", "South"):  ("Westbound", "Right"),
-}
-
-# U-Turn: same entry and exit
-_UTURN_BOUND_MAP = {
-    "North": "Northbound",
-    "South": "Southbound",
-    "East": "Eastbound",
-    "West": "Westbound",
-}
-
+# U-Turns have been removed from the mapping to avoid false positives.
 
 # =========================================================================== #
 # Data classes                                                                 #
@@ -275,25 +242,13 @@ class DirectionClassifier:
                             result = self._make_movement_result(
                                 obj, entry_dir, current_zone, history
                             )
-                            self._decisions[tid] = result
-                            new_movements.append(result)
-                            logger.info(
-                                "TRACK %d | ZONE EXIT: %s (entry was %s)",
-                                tid, current_zone, entry_dir,
-                            )
-
-                    elif current_zone == entry_dir and len(history) >= self._fallback_min_frames:
-                        # Vehicle returned to same zone after traveling — U-Turn
-                        start_x, start_y, _ = history[0]
-                        mid_idx = len(history) // 2
-                        mid_x, mid_y, _ = history[mid_idx]
-                        mid_dist = ((mid_x - start_x)**2 + (mid_y - start_y)**2)**0.5
-                        if mid_dist >= self._fallback_min_distance:
-                            result = self._make_movement_result(
-                                obj, entry_dir, current_zone, history
-                            )
-                            self._decisions[tid] = result
-                            new_movements.append(result)
+                            if result is not None:
+                                self._decisions[tid] = result
+                                new_movements.append(result)
+                                logger.info(
+                                    "TRACK %d | ZONE EXIT: %s (entry was %s)",
+                                    tid, current_zone, entry_dir,
+                                )
 
             else:
                 # Not in any directional zone — check trajectory fallback
@@ -312,12 +267,13 @@ class DirectionClassifier:
                             result = self._make_movement_result(
                                 obj, entry_dir, exit_dir, history
                             )
-                            self._decisions[tid] = result
-                            new_movements.append(result)
-                            logger.info(
-                                "TRACK %d | FALLBACK classification: %s -> %s",
-                                tid, entry_dir, exit_dir,
-                            )
+                            if result is not None:
+                                self._decisions[tid] = result
+                                new_movements.append(result)
+                                logger.info(
+                                    "TRACK %d | FALLBACK classification: %s -> %s",
+                                    tid, entry_dir, exit_dir,
+                                )
 
                 elif tid not in self._entry_directions and len(history) >= self._fallback_min_frames:
                     # Never entered a zone — infer both entry and exit from trajectory
@@ -338,12 +294,13 @@ class DirectionClassifier:
                             result = self._make_movement_result(
                                 obj, entry_dir, exit_dir, history
                             )
-                            self._decisions[tid] = result
-                            new_movements.append(result)
-                            logger.info(
-                                "TRACK %d | FULL FALLBACK: %s -> %s",
-                                tid, entry_dir, exit_dir,
-                            )
+                            if result is not None:
+                                self._decisions[tid] = result
+                                new_movements.append(result)
+                                logger.info(
+                                    "TRACK %d | FULL FALLBACK: %s -> %s",
+                                    tid, entry_dir, exit_dir,
+                                )
 
         # ---- FIX: Lost-track cleanup ----
         # Classify any tracks that disappeared since last frame.
@@ -388,12 +345,13 @@ class DirectionClassifier:
                     result = self._make_movement_result(
                         obj, entry_dir, exit_dir, history
                     )
-                    self._decisions[tid] = result
-                    new_movements.append(result)
-                    logger.info(
-                        "TRACK %d | LOST-TRACK: %s -> %s (frames=%d)",
-                        tid, entry_dir, exit_dir, len(history),
-                    )
+                    if result is not None:
+                        self._decisions[tid] = result
+                        new_movements.append(result)
+                        logger.info(
+                            "TRACK %d | LOST-TRACK: %s -> %s (frames=%d)",
+                            tid, entry_dir, exit_dir, len(history),
+                        )
             else:
                 # No entry direction — infer both from position
                 # Entry = direction from frame center to FIRST centroid
@@ -416,12 +374,13 @@ class DirectionClassifier:
                     result = self._make_movement_result(
                         obj, inferred_entry, inferred_exit, history
                     )
-                    self._decisions[tid] = result
-                    new_movements.append(result)
-                    logger.info(
-                        "TRACK %d | LOST-TRACK INFERRED: %s -> %s",
-                        tid, inferred_entry, inferred_exit,
-                    )
+                    if result is not None:
+                        self._decisions[tid] = result
+                        new_movements.append(result)
+                        logger.info(
+                            "TRACK %d | LOST-TRACK INFERRED: %s -> %s",
+                            tid, inferred_entry, inferred_exit,
+                        )
 
         # Update previous active IDs for next frame's lost-track detection
         self._previous_active_ids = current_active_ids
@@ -484,22 +443,47 @@ class DirectionClassifier:
         entry_dir: str,
         exit_dir: str,
         history: list[tuple[float, float, int]],
-    ) -> MovementResult:
+    ) -> MovementResult | None:
         """Create a MovementResult from entry/exit directions."""
-        speed = self._estimate_speed(history)
+        
+        # STEP 1: Validate movement
+        if entry_dir == exit_dir or not entry_dir or not exit_dir:
+            return None
+            
+        entry_lower = entry_dir.lower()
+        exit_lower = exit_dir.lower()
 
-        key = (entry_dir, exit_dir)
-        if key in MOVEMENT_MAP:
-            bound_direction, movement = MOVEMENT_MAP[key]
-        elif entry_dir == exit_dir:
-            # U-Turn
-            bound_direction = _UTURN_BOUND_MAP.get(entry_dir, f"{entry_dir}bound")
-            movement = "U-Turn"
+        opposites = {
+            'north': 'south',
+            'south': 'north',
+            'east': 'west',
+            'west': 'east'
+        }
+        
+        bound_direction = f"{entry_dir}bound"
+        
+        # STEP 2: Check for opposite (straight) movement
+        if opposites.get(entry_lower) == exit_lower:
+            movement = "Straight"
         else:
-            # Should not happen with valid directions
-            bound_direction = f"{entry_dir}bound"
-            movement = "Unknown"
-
+            # STEP 3: Check for 90-degree turns (left or right)
+            turn = None
+            if entry_lower == 'west':
+                turn = 'Left' if exit_lower == 'south' else 'Right'
+            elif entry_lower == 'east':
+                turn = 'Left' if exit_lower == 'north' else 'Right'
+            elif entry_lower == 'north':
+                turn = 'Left' if exit_lower == 'west' else 'Right'
+            elif entry_lower == 'south':
+                turn = 'Left' if exit_lower == 'east' else 'Right'
+                
+            if turn:
+                movement = turn
+            else:
+                return None
+                
+        speed = self._estimate_speed(history)
+        
         result = MovementResult(
             track_id=obj.track_id,
             class_id=obj.class_id,

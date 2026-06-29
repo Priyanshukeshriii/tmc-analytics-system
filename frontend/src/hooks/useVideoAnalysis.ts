@@ -29,7 +29,7 @@ export const useVideoAnalysis = () => {
     };
   }, []);
 
-  const handleUpload = async (file: File) => {
+  const handleUpload = async (file: File, analysisMode: string = "all", targetDirection: string = "") => {
     try {
       setStatus('uploading');
       setUploadProgress(0);
@@ -38,7 +38,7 @@ export const useVideoAnalysis = () => {
       setProgress(null);
       setAnalytics(null);
 
-      const meta = await uploadVideo(file, (progressEvent) => {
+      const meta = await uploadVideo(file, analysisMode, targetDirection, (progressEvent) => {
         const percent = Math.round((progressEvent.loaded * 100) / (progressEvent.total || 1));
         setUploadProgress(percent);
       });
